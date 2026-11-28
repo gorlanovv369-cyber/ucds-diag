@@ -560,21 +560,28 @@ class MainActivity : Activity() {
             setText("05 0E")
         }
 
-        btnHexSend = styledButton("Отправить HEX", "#1976D2", 15f) {
+        btnHexSend = styledButton("Отправить", "#1976D2", 14f) {
             sendManualHex()
         }
 
-        val btnHexClear = styledButton("Очистить", "#455A64", 15f) {
+        val btnHexSave = styledButton("Сохранить", "#4527A0", 14f) {
+            saveHexLogToDownloads()
+        }
+
+        val btnHexClear = styledButton("Очистить", "#455A64", 14f) {
             hexLogView.text = ""
         }
 
         val sendRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            addView(btnHexSend, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 2f).apply {
-                setMargins(0, 0, 8, 0)
+            addView(btnHexSend, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.3f).apply {
+                setMargins(0, 0, 6, 0)
+            })
+            addView(btnHexSave, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                setMargins(6, 0, 6, 0)
             })
             addView(btnHexClear, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                setMargins(8, 0, 0, 0)
+                setMargins(6, 0, 0, 0)
             })
         }
 
@@ -631,6 +638,53 @@ class MainActivity : Activity() {
     private fun hexLog(msg: String) {
         hexLogView.append("$msg\n")
         hexLogScroll.post { hexLogScroll.fullScroll(View.FOCUS_DOWN) }
+    }
+
+    private fun saveHexLogToDownloads() {
+        val content = hexLogView.text?.toString()?.trim().orEmpty()
+        if (content.isEmpty()) {
+            hexLog("Нечего сохранять — консоль пуста.")
+            return
+        }
+        val stamp = SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.US).format(Date())
+        val humanDate = SimpleDateFormat("dd.MM.yyyy HH:mm:ss", Locale.US).format(Date())
+        val mode = if (swDemoMode.isChecked) "DEMO" else "USB OTG"
+        val fileName = "UCDS_HEX_$stamp.txt"
+
+        val dumpText = buildString {
+            appendLine("=== RAW HEX DUMP UCDS ===")
+            appendLine("Дата: $humanDate")
+            appendLine("Режим: $mode")
+            appendLine("=========================")
+            appendLine()
+            appendLine(content)
+        }
+
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val values = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+                    put(MediaStore.Downloads.MIME_TYPE, "text/plain")
+                    put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                }
+                val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                if (uri != null) {
+                    contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(dumpText.toByteArray(Charsets.UTF_8))
+                    }
+                    hexLog("HEX-лог сохранён в Загрузки: $fileName")
+                } else {
+                    hexLog("Ошибка: не удалось создать файл в Загрузках.")
+                }
+            } else {
+                val dir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: filesDir
+                val file = File(dir, fileName)
+                file.writeText(dumpText, Charsets.UTF_8)
+                hexLog("HEX-лог сохранён: ${file.absolutePath}")
+            }
+        } catch (e: Exception) {
+            hexLog("Ошибка сохранения HEX-лога: ${e.message}")
+        }
     }
 
     private fun sendManualHex() {
