@@ -18,9 +18,11 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.provider.MediaStore
+import android.text.InputType
 import android.view.Gravity
 import android.view.View
 import android.widget.Button
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Switch
@@ -51,6 +53,7 @@ class MainActivity : Activity() {
     private lateinit var usbManager: UsbManager
     private lateinit var mainContainer: LinearLayout
     private lateinit var liveContainer: LinearLayout
+    private lateinit var hexContainer: LinearLayout
 
     private lateinit var logScroll: ScrollView
     private lateinit var logView: TextView
@@ -59,6 +62,7 @@ class MainActivity : Activity() {
     private lateinit var btnClearDtc: Button
     private lateinit var btnSaveReport: Button
     private lateinit var btnLiveData: Button
+    private lateinit var btnHexConsole: Button
     private lateinit var btnCheckUpdate: Button
     private lateinit var swAutoUpdate: Switch
     private lateinit var swDemoMode: Switch
@@ -70,6 +74,14 @@ class MainActivity : Activity() {
     private lateinit var tvVoltVal: TextView
     private lateinit var tvSpeedVal: TextView
     private lateinit var btnLiveToggle: Button
+
+    // Элементы экрана HEX-консоли
+    private lateinit var tvHexStatus: TextView
+    private lateinit var swHexCtrl: Switch
+    private lateinit var etHexInput: EditText
+    private lateinit var btnHexSend: Button
+    private lateinit var hexLogScroll: ScrollView
+    private lateinit var hexLogView: TextView
 
     @Volatile
     private var isBusy = false
@@ -128,18 +140,16 @@ class MainActivity : Activity() {
         }
 
         mainContainer = buildMainScreen(prefs, autoUpdateEnabled, demoModeEnabled)
-        liveContainer = buildLiveDataScreen().apply {
-            visibility = View.GONE
-        }
+        liveContainer = buildLiveDataScreen().apply { visibility = View.GONE }
+        hexContainer = buildHexConsoleScreen().apply { visibility = View.GONE }
 
-        root.addView(mainContainer, LinearLayout.LayoutParams(
+        val match = LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.MATCH_PARENT
-        ))
-        root.addView(liveContainer, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            LinearLayout.LayoutParams.MATCH_PARENT
-        ))
+        )
+        root.addView(mainContainer, match)
+        root.addView(liveContainer, match)
+        root.addView(hexContainer, match)
         setContentView(root)
 
         val filter = IntentFilter().apply {
@@ -175,7 +185,7 @@ class MainActivity : Activity() {
             setTextColor(Color.WHITE)
             setTypeface(null, Typeface.BOLD)
             background = roundedBg(bgHex, 20f)
-            setPadding(20, 22, 20, 22)
+            setPadding(16, 20, 16, 20)
             setOnClickListener { onClick() }
         }
     }
@@ -199,11 +209,10 @@ class MainActivity : Activity() {
             setPadding(4, 0, 0, 14)
         }
 
-        // Карточка переключателей
         val switchesCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = roundedBg("#1E1E1E", 20f, "#2C2C2C")
-            setPadding(24, 16, 24, 16)
+            setPadding(24, 14, 24, 14)
         }
 
         swDemoMode = Switch(this).apply {
@@ -233,13 +242,16 @@ class MainActivity : Activity() {
         switchesCard.addView(swDemoMode)
         switchesCard.addView(swAutoUpdate)
 
-        // Основные кнопки
         btnProtocol = styledButton("Сканировать модули и DTC", "#1976D2", 16f) {
             if (swDemoMode.isChecked) runDemoProtocol() else scanUsb(runProtocolTest = true)
         }
 
-        btnLiveData = styledButton("Живые датчики (Live Data)", "#00796B", 16f) {
+        btnLiveData = styledButton("Живые датчики", "#00796B", 15f) {
             openLiveDataScreen()
+        }
+
+        btnHexConsole = styledButton("Консоль HEX", "#E65100", 15f) {
+            openHexConsoleScreen()
         }
 
         btnScan = styledButton("Тест USB / UCDS", "#37474F", 14f) {
@@ -256,6 +268,16 @@ class MainActivity : Activity() {
 
         btnCheckUpdate = styledButton("Обновить APK", "#263238", 14f) {
             checkAndDownloadUpdate(force = true)
+        }
+
+        val rowTools = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(btnLiveData, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                setMargins(0, 0, 8, 0)
+            })
+            addView(btnHexConsole, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                setMargins(8, 0, 0, 0)
+            })
         }
 
         val rowActions1 = LinearLayout(this).apply {
@@ -283,7 +305,7 @@ class MainActivity : Activity() {
             textSize = 12f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.parseColor("#78909C"))
-            setPadding(4, 16, 0, 8)
+            setPadding(4, 14, 0, 8)
         }
 
         logView = TextView(this).apply {
@@ -308,22 +330,22 @@ class MainActivity : Activity() {
         layout.addView(switchesCard, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { setMargins(0, 0, 0, 16) })
+        ).apply { setMargins(0, 0, 0, 14) })
 
         layout.addView(btnProtocol, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { setMargins(0, 0, 0, 12) })
+        ).apply { setMargins(0, 0, 0, 10) })
 
-        layout.addView(btnLiveData, LinearLayout.LayoutParams(
+        layout.addView(rowTools, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { setMargins(0, 0, 0, 12) })
+        ).apply { setMargins(0, 0, 0, 10) })
 
         layout.addView(rowActions1, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { setMargins(0, 0, 0, 12) })
+        ).apply { setMargins(0, 0, 0, 10) })
 
         layout.addView(rowActions2, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
@@ -338,6 +360,217 @@ class MainActivity : Activity() {
         ))
 
         return layout
+    }
+
+    private fun buildHexConsoleScreen(): LinearLayout {
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(28, 28, 28, 24)
+            setBackgroundColor(Color.parseColor("#121212"))
+        }
+
+        val btnBack = styledButton("← Назад в меню", "#37474F", 15f) {
+            closeHexConsoleScreen()
+        }
+
+        tvHexStatus = TextView(this).apply {
+            text = "Консоль HEX | Режим: ДЕМО"
+            textSize = 15f
+            setTextColor(Color.parseColor("#FFB74D"))
+            setPadding(4, 14, 0, 10)
+        }
+
+        swHexCtrl = Switch(this).apply {
+            text = "Канал CTRL (EP 0x02) вместо CAN (EP 0x01)"
+            textSize = 14f
+            setTextColor(Color.parseColor("#ECEFF1"))
+            isChecked = true
+            setPadding(4, 6, 4, 12)
+        }
+
+        // Быстрые пресеты
+        val presetRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            val p1 = styledButton("Ping", "#263238", 13f) {
+                swHexCtrl.isChecked = true
+                etHexInput.setText("05 0E")
+            }
+            val p2 = styledButton("Ver", "#263238", 13f) {
+                swHexCtrl.isChecked = true
+                etHexInput.setText("05 09")
+            }
+            val p3 = styledButton("Ser", "#263238", 13f) {
+                swHexCtrl.isChecked = true
+                etHexInput.setText("05 15")
+            }
+            val p4 = styledButton("HS 7E0", "#263238", 13f) {
+                swHexCtrl.isChecked = false
+                etHexInput.setText("05 0B 07 E0 08 07 FF 00 00 00 00 00 00")
+            }
+            val lp = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                setMargins(4, 0, 4, 0)
+            }
+            addView(p1, lp)
+            addView(p2, lp)
+            addView(p3, lp)
+            addView(p4, lp)
+        }
+
+        etHexInput = EditText(this).apply {
+            hint = "Введи HEX (напр. 05 0E)"
+            setHintTextColor(Color.parseColor("#607D8B"))
+            setTextColor(Color.WHITE)
+            textSize = 15f
+            typeface = Typeface.MONOSPACE
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            background = roundedBg("#1E1E1E", 16f, "#455A64")
+            setPadding(22, 20, 22, 20)
+            setText("05 0E")
+        }
+
+        btnHexSend = styledButton("Отправить HEX", "#1976D2", 15f) {
+            sendManualHex()
+        }
+
+        val btnHexClear = styledButton("Очистить", "#455A64", 15f) {
+            hexLogView.text = ""
+        }
+
+        val sendRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(btnHexSend, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 2f).apply {
+                setMargins(0, 0, 8, 0)
+            })
+            addView(btnHexClear, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                setMargins(8, 0, 0, 0)
+            })
+        }
+
+        hexLogView = TextView(this).apply {
+            text = "Готов к отправке сырых HEX-команд.\nВыбери пресет или введи байты вручную.\n"
+            textSize = 13f
+            typeface = Typeface.MONOSPACE
+            setTextColor(Color.parseColor("#C9D1D9"))
+            setLineSpacing(6f, 1.0f)
+        }
+
+        hexLogScroll = ScrollView(this).apply {
+            background = roundedBg("#0D1117", 18f, "#30363D")
+            setPadding(20, 16, 20, 16)
+            addView(hexLogView)
+        }
+
+        layout.addView(btnBack)
+        layout.addView(tvHexStatus)
+        layout.addView(swHexCtrl)
+        layout.addView(presetRow, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { setMargins(0, 0, 0, 12) })
+        layout.addView(etHexInput, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { setMargins(0, 0, 0, 12) })
+        layout.addView(sendRow, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { setMargins(0, 0, 0, 14) })
+        layout.addView(hexLogScroll, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            0,
+            1f
+        ))
+
+        return layout
+    }
+
+    private fun openHexConsoleScreen() {
+        mainContainer.visibility = View.GONE
+        hexContainer.visibility = View.VISIBLE
+        val mode = if (swDemoMode.isChecked) "ДЕМО (без OTG)" else "РЕАЛЬНЫЙ USB OTG"
+        tvHexStatus.text = "Консоль HEX | Режим: $mode"
+    }
+
+    private fun closeHexConsoleScreen() {
+        hexContainer.visibility = View.GONE
+        mainContainer.visibility = View.VISIBLE
+    }
+
+    private fun hexLog(msg: String) {
+        hexLogView.append("$msg\n")
+        hexLogScroll.post { hexLogScroll.fullScroll(View.FOCUS_DOWN) }
+    }
+
+    private fun sendManualHex() {
+        if (isBusy) return
+        val raw = etHexInput.text?.toString().orEmpty()
+        val clean = raw.replace(Regex("[^0-9a-fA-F]"), "")
+        if (clean.isEmpty() || clean.length % 2 != 0) {
+            hexLog("Ошибка: введи чётное количество HEX-символов (например: 05 0E).")
+            return
+        }
+
+        val isCtrl = swHexCtrl.isChecked
+        val channelName = if (isCtrl) "CTRL" else "CAN"
+        val prettyTx = clean.uppercase().chunked(2).joinToString(" ")
+        hexLog("TX [$channelName] -> $prettyTx")
+
+        isBusy = true
+        btnHexSend.isEnabled = false
+
+        Thread {
+            try {
+                if (swDemoMode.isChecked) {
+                    val rx = UcdsEmulator.sendDemoHex(clean, isCtrl)
+                    runOnUiThread { hexLog("RX [$channelName] <- $rx") }
+                } else {
+                    val bytes = clean.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+                    val device = usbManager.deviceList.values.firstOrNull {
+                        it.vendorId == UCDS_VID && it.productId == UCDS_PID
+                    }
+                    if (device == null) {
+                        runOnUiThread { hexLog("Ошибка USB: адаптер UCDS не найден.") }
+                        return@Thread
+                    }
+                    if (!usbManager.hasPermission(device)) {
+                        runOnUiThread { hexLog("Ошибка USB: нет разрешения. Нажми «Тест USB» в главном меню.") }
+                        return@Thread
+                    }
+                    val conn = usbManager.openDevice(device)
+                    if (conn == null) {
+                        runOnUiThread { hexLog("Ошибка USB: не удалось открыть соединение.") }
+                        return@Thread
+                    }
+                    try {
+                        val ucds = UcdsProtocol(conn, device)
+                        if (!ucds.open()) {
+                            runOnUiThread { hexLog("Ошибка USB: не удалось захватить интерфейс.") }
+                            return@Thread
+                        }
+                        try {
+                            val rxBytes = if (isCtrl) {
+                                ucds.sendControlCommand(bytes)
+                            } else {
+                                if (ucds.sendCanRaw(bytes)) ucds.readCanRaw(500) else null
+                            }
+                            val rxText = rxBytes?.joinToString(" ") { "%02X".format(it) } ?: "Нет ответа / ERR"
+                            runOnUiThread { hexLog("RX [$channelName] <- $rxText") }
+                        } finally {
+                            ucds.close()
+                        }
+                    } finally {
+                        conn.close()
+                    }
+                }
+            } catch (e: Exception) {
+                runOnUiThread { hexLog("Ошибка: ${e.message}") }
+            } finally {
+                runOnUiThread {
+                    isBusy = false
+                    btnHexSend.isEnabled = true
+                }
+            }
+        }.start()
     }
 
     private fun saveReportToDownloads() {
@@ -581,6 +814,7 @@ class MainActivity : Activity() {
         btnClearDtc.isEnabled = enabled
         btnSaveReport.isEnabled = enabled
         btnLiveData.isEnabled = enabled
+        btnHexConsole.isEnabled = enabled
         btnCheckUpdate.isEnabled = enabled
     }
 

@@ -33,6 +33,26 @@ object UcdsEmulator {
     @Volatile
     private var demoDtcsCleared = false
 
+    fun sendDemoHex(hexClean: String, isCtrl: Boolean): String {
+        val upper = hexClean.uppercase()
+        Thread.sleep(120)
+        return if (isCtrl) {
+            when (upper) {
+                "050E" -> "20 00 (Pong OK)"
+                "0509" -> "02 07 00 (FW v2.7.0)"
+                "0515" -> "DE M0 20 26 (Serial Demo)"
+                else -> "20 00 (DEMO CTRL ACK)"
+            }
+        } else {
+            when {
+                upper.startsWith("050B") -> "14 (HS-CAN Filter OK)"
+                upper.startsWith("050C") -> "14 (MS-CAN Filter OK)"
+                upper.startsWith("05CA") -> "05 00 00 07 49 02 58 00"
+                else -> "05 00 00 07 E8 03 7F 00 11 (DEMO CAN)"
+            }
+        }
+    }
+
     fun readDemoLiveData(tick: Int): LiveDataSnapshot {
         val wave = (sin(tick * 0.25) + 1.0) / 2.0
         val rpm = (780 + wave * 1850).roundToInt()
@@ -107,7 +127,7 @@ object UcdsEmulator {
 
         onLog("--- Сканирование модулей (${demoResults.size}) ---")
         for (rep in demoResults) {
-            onLog("Модуль ${rep.moduleIdHex} (${rep.moduleName}, ${rep.bus})...")
+            onLog("Модуль ${rep.moduleIdHex} (${rep.moduleName},${rep.bus})...")
             Thread.sleep(300)
             onLog("  RX: ${rep.rawFrames.firstOrNull() ?: "-"}")
         }
