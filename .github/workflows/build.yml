@@ -25,6 +25,9 @@ jobs:
           pip3 install --upgrade buildozer cython==0.29.36
 
       - name: Build APK
+        env:
+          PIP_NO_BINARY: charset-normalizer
+          CHARSET_NORMALIZER_USE_MYPYC: "0"
         run: |
           yes | buildozer -v android debug
 
