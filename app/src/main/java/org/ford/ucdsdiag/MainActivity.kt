@@ -7,10 +7,14 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageInstaller
+import android.graphics.Color
+import android.graphics.Typeface
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.os.Build
 import android.os.Bundle
+import android.view.Gravity
+import android.view.View
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -20,6 +24,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.Locale
 
 class MainActivity : Activity() {
     companion object {
@@ -36,15 +41,30 @@ class MainActivity : Activity() {
     }
 
     private lateinit var usbManager: UsbManager
+    private lateinit var mainContainer: LinearLayout
+    private lateinit var liveContainer: LinearLayout
+
     private lateinit var logView: TextView
     private lateinit var btnScan: Button
     private lateinit var btnProtocol: Button
+    private lateinit var btnLiveData: Button
     private lateinit var btnCheckUpdate: Button
     private lateinit var swAutoUpdate: Switch
     private lateinit var swDemoMode: Switch
 
+    // Элементы экрана Live Data
+    private lateinit var tvLiveStatus: TextView
+    private lateinit var tvRpmVal: TextView
+    private lateinit var tvTempVal: TextView
+    private lateinit var tvVoltVal: TextView
+    private lateinit var tvSpeedVal: TextView
+    private lateinit var btnLiveToggle: Button
+
     @Volatile
     private var isBusy = false
+
+    @Volatile
+    private var isLivePolling = false
 
     private val usbReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -84,6 +104,39 @@ class MainActivity : Activity() {
         val autoUpdateEnabled = prefs.getBoolean(KEY_AUTO_UPDATE, true)
         val demoModeEnabled = prefs.getBoolean(KEY_DEMO_MODE, true)
 
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+
+        mainContainer = buildMainScreen(prefs, autoUpdateEnabled, demoModeEnabled)
+        liveContainer = buildLiveDataScreen().apply {
+            visibility = View.GONE
+        }
+
+        root.addView(mainContainer)
+        root.addView(liveContainer)
+        setContentView(root)
+
+        val filter = IntentFilter().apply {
+            addAction(ACTION_USB_PERMISSION)
+            addAction(ACTION_INSTALL_COMPLETE)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(usbReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            registerReceiver(usbReceiver, filter)
+        }
+
+        if (autoUpdateEnabled) {
+            checkAndDownloadUpdate(force = false)
+        }
+    }
+
+    private fun buildMainScreen(
+        prefs: android.content.SharedPreferences,
+        autoUpdateEnabled: Boolean,
+        demoModeEnabled: Boolean
+    ): LinearLayout {
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(32, 32, 32, 32)
@@ -125,6 +178,12 @@ class MainActivity : Activity() {
             }
         }
 
+        btnLiveData = Button(this).apply {
+            text = "Живые датчики (Live Data)"
+            textSize = 17f
+            setOnClickListener { openLiveDataScreen() }
+        }
+
         btnCheckUpdate = Button(this).apply {
             text = "Проверить обновление APK"
             textSize = 16f
@@ -146,26 +205,157 @@ class MainActivity : Activity() {
         layout.addView(swAutoUpdate)
         layout.addView(btnScan)
         layout.addView(btnProtocol)
+        layout.addView(btnLiveData)
         layout.addView(btnCheckUpdate)
         layout.addView(scroll)
-        setContentView(layout)
+        return layout
+    }
 
-        val filter = IntentFilter().apply {
-            addAction(ACTION_USB_PERMISSION)
-            addAction(ACTION_INSTALL_COMPLETE)
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            registerReceiver(usbReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
-        } else {
-            registerReceiver(usbReceiver, filter)
+    private fun buildLiveDataScreen(): LinearLayout {
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(32, 32, 32, 32)
+            setBackgroundColor(Color.parseColor("#121212"))
         }
 
-        if (autoUpdateEnabled) {
-            checkAndDownloadUpdate(force = false)
+        val btnBack = Button(this).apply {
+            text = "← Назад в меню"
+            textSize = 16f
+            setOnClickListener { closeLiveDataScreen() }
         }
+
+        tvLiveStatus = TextView(this).apply {
+            text = "Режим: ДЕМО | Нажми «Старт»"
+            textSize = 15f
+            setTextColor(Color.parseColor("#B0BEC5"))
+            setPadding(0, 16, 0, 20)
+        }
+
+        val (cardRpm, valRpm) = createSensorCard("Обороты двигателя", "0 RPM", "#4FC3F7")
+        val (cardTemp, valTemp) = createSensorCard("Температура ОЖ", "-- °C", "#FF8A65")
+        val (cardVolt, valVolt) = createSensorCard("Напряжение АКБ", "-- V", "#81C784")
+        val (cardSpeed, valSpeed) = createSensorCard("Скорость", "0 км/ч", "#FFD54F")
+
+        tvRpmVal = valRpm
+        tvTempVal = valTemp
+        tvVoltVal = valVolt
+        tvSpeedVal = valSpeed
+
+        val row1 = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(cardRpm, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                setMargins(0, 0, 12, 16)
+            })
+            addView(cardTemp, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                setMargins(12, 0, 0, 16)
+            })
+        }
+
+        val row2 = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(cardVolt, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                setMargins(0, 0, 12, 24)
+            })
+            addView(cardSpeed, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                setMargins(12, 0, 0, 24)
+            })
+        }
+
+        btnLiveToggle = Button(this).apply {
+            text = "Старт опроса датчиков"
+            textSize = 17f
+            setOnClickListener {
+                if (isLivePolling) stopLivePolling() else startLivePolling()
+            }
+        }
+
+        layout.addView(btnBack)
+        layout.addView(tvLiveStatus)
+        layout.addView(row1)
+        layout.addView(row2)
+        layout.addView(btnLiveToggle)
+        return layout
+    }
+
+    private fun createSensorCard(title: String, initialVal: String, accentHex: String): Pair<LinearLayout, TextView> {
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(24, 28, 24, 28)
+            setBackgroundColor(Color.parseColor("#1E1E1E"))
+            gravity = Gravity.CENTER_HORIZONTAL
+        }
+
+        val tvTitle = TextView(this).apply {
+            text = title
+            textSize = 14f
+            setTextColor(Color.parseColor("#B0BEC5"))
+            gravity = Gravity.CENTER
+        }
+
+        val tvVal = TextView(this).apply {
+            text = initialVal
+            textSize = 26f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor(accentHex))
+            setPadding(0, 12, 0, 0)
+            gravity = Gravity.CENTER
+        }
+
+        card.addView(tvTitle)
+        card.addView(tvVal)
+        return Pair(card, tvVal)
+    }
+
+    private fun openLiveDataScreen() {
+        mainContainer.visibility = View.GONE
+        liveContainer.visibility = View.VISIBLE
+        val mode = if (swDemoMode.isChecked) "ДЕМО (без OTG)" else "USB OTG"
+        tvLiveStatus.text = "Режим: $mode | Готов к запуску"
+    }
+
+    private fun closeLiveDataScreen() {
+        stopLivePolling()
+        liveContainer.visibility = View.GONE
+        mainContainer.visibility = View.VISIBLE
+    }
+
+    private fun startLivePolling() {
+        if (!swDemoMode.isChecked) {
+            tvLiveStatus.text = "Режим USB: подключи OTG-адаптер (добавим PID-опрос завтра)"
+            return
+        }
+        isLivePolling = true
+        btnLiveToggle.text = "Стоп"
+        tvLiveStatus.text = "Режим: ДЕМО | Опрос активен (2 Гц)..."
+
+        Thread {
+            var tick = 0
+            while (isLivePolling) {
+                val snap = UcdsEmulator.readDemoLiveData(tick++)
+                runOnUiThread {
+                    tvRpmVal.text = "${snap.rpm} RPM"
+                    tvTempVal.text = "${snap.coolantTempC} °C"
+                    tvVoltVal.text = String.format(Locale.US, "%.1f V", snap.batteryVolts)
+                    tvSpeedVal.text = "${snap.speedKmh} км/ч"
+                }
+                try {
+                    Thread.sleep(500)
+                } catch (_: InterruptedException) {
+                    break
+                }
+            }
+        }.start()
+    }
+
+    private fun stopLivePolling() {
+        isLivePolling = false
+        btnLiveToggle.text = "Старт опроса датчиков"
+        val mode = if (swDemoMode.isChecked) "ДЕМО (без OTG)" else "USB OTG"
+        tvLiveStatus.text = "Режим: $mode | Остановлено"
     }
 
     override fun onDestroy() {
+        isLivePolling = false
         super.onDestroy()
         unregisterReceiver(usbReceiver)
     }
@@ -177,6 +367,7 @@ class MainActivity : Activity() {
     private fun setControlsEnabled(enabled: Boolean) {
         btnScan.isEnabled = enabled
         btnProtocol.isEnabled = enabled
+        btnLiveData.isEnabled = enabled
         btnCheckUpdate.isEnabled = enabled
     }
 

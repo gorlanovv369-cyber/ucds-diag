@@ -1,5 +1,15 @@
 package org.ford.ucdsdiag
 
+import kotlin.math.roundToInt
+import kotlin.math.sin
+
+data class LiveDataSnapshot(
+    val rpm: Int,
+    val coolantTempC: Int,
+    val batteryVolts: Double,
+    val speedKmh: Int
+)
+
 object DtcDictionary {
     private val descriptions = mapOf(
         "P0420" to "Низкая эффективность катализатора (Банк 1)",
@@ -20,6 +30,20 @@ object DtcDictionary {
 }
 
 object UcdsEmulator {
+    fun readDemoLiveData(tick: Int): LiveDataSnapshot {
+        val wave = (sin(tick * 0.25) + 1.0) / 2.0 // 0.0 .. 1.0
+        val rpm = (780 + wave * 1850).roundToInt()
+        val coolant = (88 + sin(tick * 0.1) * 3.0).roundToInt()
+        val voltage = 14.1 + sin(tick * 0.2) * 0.2
+        val speed = (wave * 62).roundToInt()
+        return LiveDataSnapshot(
+            rpm = rpm,
+            coolantTempC = coolant,
+            batteryVolts = voltage,
+            speedKmh = speed
+        )
+    }
+
     fun inspectDemo(onLog: (String) -> Unit) {
         onLog("--- [DEMO] Сканирование USB ---")
         onLog("Найдено: /dev/bus/usb/001/002 | VID=0x0483 PID=0x1234 (UCDS Demo)")
@@ -87,7 +111,7 @@ object UcdsEmulator {
 
         onLog("--- Сканирование модулей (${demoResults.size}) ---")
         for (rep in demoResults) {
-            onLog("Модуль ${rep.moduleIdHex} (${rep.moduleName}, ${rep.bus})...")
+            onLog("Модуль ${rep.moduleIdHex} (${rep.moduleName},${rep.bus})...")
             Thread.sleep(300)
             onLog("  RX: ${rep.rawFrames.firstOrNull() ?: "-"}")
         }
