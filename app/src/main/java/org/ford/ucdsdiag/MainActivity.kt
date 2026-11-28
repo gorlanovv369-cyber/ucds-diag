@@ -18,7 +18,9 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.provider.MediaStore
+import android.text.Editable
 import android.text.InputType
+import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
 import android.widget.Button
@@ -54,6 +56,7 @@ class MainActivity : Activity() {
     private lateinit var mainContainer: LinearLayout
     private lateinit var liveContainer: LinearLayout
     private lateinit var hexContainer: LinearLayout
+    private lateinit var lookupContainer: LinearLayout
 
     private lateinit var logScroll: ScrollView
     private lateinit var logView: TextView
@@ -63,6 +66,7 @@ class MainActivity : Activity() {
     private lateinit var btnSaveReport: Button
     private lateinit var btnLiveData: Button
     private lateinit var btnHexConsole: Button
+    private lateinit var btnDtcLookup: Button
     private lateinit var btnCheckUpdate: Button
     private lateinit var swAutoUpdate: Switch
     private lateinit var swDemoMode: Switch
@@ -82,6 +86,11 @@ class MainActivity : Activity() {
     private lateinit var btnHexSend: Button
     private lateinit var hexLogScroll: ScrollView
     private lateinit var hexLogView: TextView
+
+    // Элементы экрана Справочника DTC
+    private lateinit var etDtcSearch: EditText
+    private lateinit var tvDtcCount: TextView
+    private lateinit var tvDtcResults: TextView
 
     @Volatile
     private var isBusy = false
@@ -142,6 +151,7 @@ class MainActivity : Activity() {
         mainContainer = buildMainScreen(prefs, autoUpdateEnabled, demoModeEnabled)
         liveContainer = buildLiveDataScreen().apply { visibility = View.GONE }
         hexContainer = buildHexConsoleScreen().apply { visibility = View.GONE }
+        lookupContainer = buildDtcLookupScreen().apply { visibility = View.GONE }
 
         val match = LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
@@ -150,6 +160,7 @@ class MainActivity : Activity() {
         root.addView(mainContainer, match)
         root.addView(liveContainer, match)
         root.addView(hexContainer, match)
+        root.addView(lookupContainer, match)
         setContentView(root)
 
         val filter = IntentFilter().apply {
@@ -185,7 +196,7 @@ class MainActivity : Activity() {
             setTextColor(Color.WHITE)
             setTypeface(null, Typeface.BOLD)
             background = roundedBg(bgHex, 20f)
-            setPadding(16, 20, 16, 20)
+            setPadding(12, 20, 12, 20)
             setOnClickListener { onClick() }
         }
     }
@@ -246,12 +257,16 @@ class MainActivity : Activity() {
             if (swDemoMode.isChecked) runDemoProtocol() else scanUsb(runProtocolTest = true)
         }
 
-        btnLiveData = styledButton("Живые датчики", "#00796B", 15f) {
+        btnLiveData = styledButton("Датчики", "#00796B", 14f) {
             openLiveDataScreen()
         }
 
-        btnHexConsole = styledButton("Консоль HEX", "#E65100", 15f) {
+        btnHexConsole = styledButton("HEX", "#E65100", 14f) {
             openHexConsoleScreen()
+        }
+
+        btnDtcLookup = styledButton("Справочник", "#0277BD", 14f) {
+            openDtcLookupScreen()
         }
 
         btnScan = styledButton("Тест USB / UCDS", "#37474F", 14f) {
@@ -273,10 +288,13 @@ class MainActivity : Activity() {
         val rowTools = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             addView(btnLiveData, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                setMargins(0, 0, 8, 0)
+                setMargins(0, 0, 6, 0)
             })
             addView(btnHexConsole, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                setMargins(8, 0, 0, 0)
+                setMargins(6, 0, 6, 0)
+            })
+            addView(btnDtcLookup, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                setMargins(6, 0, 0, 0)
             })
         }
 
@@ -362,6 +380,121 @@ class MainActivity : Activity() {
         return layout
     }
 
+    private fun buildDtcLookupScreen(): LinearLayout {
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(28, 28, 28, 24)
+            setBackgroundColor(Color.parseColor("#121212"))
+        }
+
+        val btnBack = styledButton("← Назад в меню", "#37474F", 15f) {
+            closeDtcLookupScreen()
+        }
+
+        val title = TextView(this).apply {
+            text = "Справочник DTC (Ford Focus 2)"
+            textSize = 18f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor("#4FC3F7"))
+            setPadding(4, 16, 0, 12)
+        }
+
+        etDtcSearch = EditText(this).apply {
+            hint = "Код (P0420, U1900) или слово (АКПП, ABS)..."
+            setHintTextColor(Color.parseColor("#607D8B"))
+            setTextColor(Color.WHITE)
+            textSize = 15f
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            background = roundedBg("#1E1E1E", 16f, "#455A64")
+            setPadding(22, 20, 22, 20)
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                    updateDtcLookup(s?.toString().orEmpty())
+                }
+                override fun afterTextChanged(s: Editable?) {}
+            })
+        }
+
+        val filterRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            val fAll = styledButton("Все", "#263238", 13f) { etDtcSearch.setText("") }
+            val fP = styledButton("P", "#263238", 13f) { etDtcSearch.setText("P") }
+            val fC = styledButton("C", "#263238", 13f) { etDtcSearch.setText("C") }
+            val fU = styledButton("U", "#263238", 13f) { etDtcSearch.setText("U") }
+            val fB = styledButton("B", "#263238", 13f) { etDtcSearch.setText("B") }
+            val lp = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                setMargins(4, 0, 4, 0)
+            }
+            addView(fAll, lp)
+            addView(fP, lp)
+            addView(fC, lp)
+            addView(fU, lp)
+            addView(fB, lp)
+        }
+
+        tvDtcCount = TextView(this).apply {
+            text = ""
+            textSize = 13f
+            setTextColor(Color.parseColor("#90A4AE"))
+            setPadding(4, 8, 0, 8)
+        }
+
+        tvDtcResults = TextView(this).apply {
+            textSize = 14f
+            setTextColor(Color.parseColor("#ECEFF1"))
+            setLineSpacing(8f, 1.0f)
+        }
+
+        val resultsScroll = ScrollView(this).apply {
+            background = roundedBg("#0D1117", 18f, "#30363D")
+            setPadding(22, 18, 22, 18)
+            addView(tvDtcResults)
+        }
+
+        layout.addView(btnBack)
+        layout.addView(title)
+        layout.addView(etDtcSearch, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { setMargins(0, 0, 0, 10) })
+        layout.addView(filterRow, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { setMargins(0, 0, 0, 6) })
+        layout.addView(tvDtcCount)
+        layout.addView(resultsScroll, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            0,
+            1f
+        ))
+
+        return layout
+    }
+
+    private fun openDtcLookupScreen() {
+        mainContainer.visibility = View.GONE
+        lookupContainer.visibility = View.VISIBLE
+        updateDtcLookup(etDtcSearch.text?.toString().orEmpty())
+    }
+
+    private fun closeDtcLookupScreen() {
+        lookupContainer.visibility = View.GONE
+        mainContainer.visibility = View.VISIBLE
+    }
+
+    private fun updateDtcLookup(query: String) {
+        val matches = DtcDictionary.search(query)
+        tvDtcCount.text = "Найдено кодов: ${matches.size}"
+        if (matches.isEmpty()) {
+            tvDtcResults.text = "По запросу «$query» ничего не найдено."
+        } else {
+            tvDtcResults.text = matches.joinToString("\n\n") { (code, desc) ->
+                "$code — $desc"
+            }
+        }
+    }
+
     private fun buildHexConsoleScreen(): LinearLayout {
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -388,7 +521,6 @@ class MainActivity : Activity() {
             setPadding(4, 6, 4, 12)
         }
 
-        // Быстрые пресеты
         val presetRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             val p1 = styledButton("Ping", "#263238", 13f) {
@@ -815,6 +947,7 @@ class MainActivity : Activity() {
         btnSaveReport.isEnabled = enabled
         btnLiveData.isEnabled = enabled
         btnHexConsole.isEnabled = enabled
+        btnDtcLookup.isEnabled = enabled
         btnCheckUpdate.isEnabled = enabled
     }
 

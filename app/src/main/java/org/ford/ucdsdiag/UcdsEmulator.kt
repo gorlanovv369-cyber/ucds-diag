@@ -94,6 +94,16 @@ object DtcDictionary {
         val desc = descriptions[code.uppercase()]
         return if (desc != null) "$code — $desc" else "$code — неизвестный код"
     }
+
+    fun search(query: String): List<Pair<String, String>> {
+        val q = query.trim().uppercase()
+        if (q.isEmpty()) return descriptions.toList()
+        return descriptions.entries
+            .filter { (code, desc) ->
+                code.contains(q) || desc.uppercase().contains(q)
+            }
+            .map { it.key to it.value }
+    }
 }
 
 object UcdsEmulator {
