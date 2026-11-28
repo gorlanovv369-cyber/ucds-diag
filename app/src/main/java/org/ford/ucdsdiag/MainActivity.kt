@@ -6,6 +6,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageInstaller
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.net.Uri
@@ -27,6 +28,7 @@ class MainActivity : Activity() {
         private const val UCDS_VID = 0x0483
         private const val UCDS_PID = 0x1234
         private const val ACTION_USB_PERMISSION = "org.ford.ucdsdiag.USB_PERMISSION"
+        private const val ACTION_INSTALL_COMPLETE = "org.ford.ucdsdiag.INSTALL_COMPLETE"
 
         // Ключ автообновления приложения
         private const val PREFS_NAME = "ucds_diag_prefs"
@@ -61,6 +63,13 @@ class MainActivity : Activity() {
                 } else {
                     log("Доступ к USB отклонён пользователем.")
                 }
+            } else if (intent.action == ACTION_INSTALL_COMPLETE) {
+                val st = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, -1)
+                if (st == PackageInstaller.STATUS_PENDING_USER_ACTION) {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)?.let { startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                } else if (st == PackageInstaller.STATUS_SUCCESS) log("Обновление установлено!")
+                else log("Ошибка установки: код $st")
             }
         }
     }
@@ -118,7 +127,7 @@ class MainActivity : Activity() {
         layout.addView(scroll)
         setContentView(layout)
 
-        val filter = IntentFilter(ACTION_USB_PERMISSION)
+        val filter = IntentFilter().apply { addAction(ACTION_USB_PERMISSION); addAction(ACTION_INSTALL_COMPLETE) }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             registerReceiver(usbReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
         } else {
@@ -155,9 +164,7 @@ class MainActivity : Activity() {
 
         Thread {
             try {
-                val outDir = File("/sdcard/Download/UCDS_Diag_APK")
-                if (!outDir.exists()) outDir.mkdirs()
-                val outFile = File(outDir, "app-debug.apk")
+                val outFile = File(cacheDir, "app-debug.apk")
 
                 val conn = (URL(GITHUB_APK_DIRECT_URL).openConnection() as HttpURLConnection).apply {
                     instanceFollowRedirects = true
@@ -196,14 +203,14 @@ class MainActivity : Activity() {
 
     private fun installApk(apkFile: File) {
         try {
-            val intent = Intent(Intent.ACTION_VIEW).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                setDataAndType(Uri.fromFile(apkFile), "application/vnd.android.package-archive")
+            val pi = packageManager.packageInstaller
+            val sid = pi.createSession(PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL))
+            pi.openSession(sid).use { ses ->
+                ses.openWrite("app.apk", 0, apkFile.length()).use { o -> apkFile.inputStream().use { it.copyTo(o) }; ses.fsync(o) }
+                val fl = if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT else PendingIntent.FLAG_UPDATE_CURRENT
+                ses.commit(PendingIntent.getBroadcast(this, sid, Intent(ACTION_INSTALL_COMPLETE).setPackage(packageName), fl).intentSender)
             }
-            startActivity(intent)
-        } catch (_: Exception) {
-            log("Установи APK вручную из папки: ${apkFile.absolutePath}")
-        }
+        } catch (ex: Exception) { log("Ошибка установщика: ${ex.message}") }
     }
 
     private fun scanUsb(runProtocolTest: Boolean) {
