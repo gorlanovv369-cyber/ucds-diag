@@ -11,6 +11,7 @@ import android.content.IntentFilter
 import android.content.pm.PackageInstaller
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.os.Build
@@ -51,6 +52,7 @@ class MainActivity : Activity() {
     private lateinit var mainContainer: LinearLayout
     private lateinit var liveContainer: LinearLayout
 
+    private lateinit var logScroll: ScrollView
     private lateinit var logView: TextView
     private lateinit var btnScan: Button
     private lateinit var btnProtocol: Button
@@ -108,6 +110,9 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.statusBarColor = Color.parseColor("#121212")
+        window.navigationBarColor = Color.parseColor("#121212")
+
         usbManager = getSystemService(Context.USB_SERVICE) as UsbManager
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val autoUpdateEnabled = prefs.getBoolean(KEY_AUTO_UPDATE, false)
@@ -115,6 +120,11 @@ class MainActivity : Activity() {
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#121212"))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.MATCH_PARENT
+            )
         }
 
         mainContainer = buildMainScreen(prefs, autoUpdateEnabled, demoModeEnabled)
@@ -122,8 +132,14 @@ class MainActivity : Activity() {
             visibility = View.GONE
         }
 
-        root.addView(mainContainer)
-        root.addView(liveContainer)
+        root.addView(mainContainer, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.MATCH_PARENT
+        ))
+        root.addView(liveContainer, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.MATCH_PARENT
+        ))
         setContentView(root)
 
         val filter = IntentFilter().apply {
@@ -141,6 +157,29 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun roundedBg(colorHex: String, radiusDp: Float = 16f, strokeHex: String? = null): GradientDrawable {
+        return GradientDrawable().apply {
+            setColor(Color.parseColor(colorHex))
+            cornerRadius = radiusDp
+            if (strokeHex != null) {
+                setStroke(2, Color.parseColor(strokeHex))
+            }
+        }
+    }
+
+    private fun styledButton(label: String, bgHex: String, textSizeSp: Float = 15f, onClick: () -> Unit): Button {
+        return Button(this).apply {
+            text = label
+            textSize = textSizeSp
+            isAllCaps = false
+            setTextColor(Color.WHITE)
+            setTypeface(null, Typeface.BOLD)
+            background = roundedBg(bgHex, 20f)
+            setPadding(20, 22, 20, 22)
+            setOnClickListener { onClick() }
+        }
+    }
+
     private fun buildMainScreen(
         prefs: android.content.SharedPreferences,
         autoUpdateEnabled: Boolean,
@@ -148,13 +187,31 @@ class MainActivity : Activity() {
     ): LinearLayout {
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(32, 32, 32, 32)
+            setPadding(28, 28, 28, 24)
+            setBackgroundColor(Color.parseColor("#121212"))
+        }
+
+        val header = TextView(this).apply {
+            text = "UCDS Diag PRO"
+            textSize = 22f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor("#4FC3F7"))
+            setPadding(4, 0, 0, 14)
+        }
+
+        // Карточка переключателей
+        val switchesCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedBg("#1E1E1E", 20f, "#2C2C2C")
+            setPadding(24, 16, 24, 16)
         }
 
         swDemoMode = Switch(this).apply {
-            text = "Демо-режим (без OTG кабеля)"
-            textSize = 16f
+            text = "Демо-режим (без OTG)"
+            textSize = 15f
+            setTextColor(Color.parseColor("#ECEFF1"))
             isChecked = demoModeEnabled
+            setPadding(0, 6, 0, 10)
             setOnCheckedChangeListener { _, isChecked ->
                 prefs.edit().putBoolean(KEY_DEMO_MODE, isChecked).apply()
                 log("Режим работы: ${if (isChecked) "ДЕМО (эмулятор)" else "РЕАЛЬНЫЙ USB OTG"}")
@@ -162,75 +219,124 @@ class MainActivity : Activity() {
         }
 
         swAutoUpdate = Switch(this).apply {
-            text = "Ключ автообновления приложения"
-            textSize = 16f
+            text = "Автообновление APK"
+            textSize = 15f
+            setTextColor(Color.parseColor("#B0BEC5"))
             isChecked = autoUpdateEnabled
+            setPadding(0, 6, 0, 6)
             setOnCheckedChangeListener { _, isChecked ->
                 prefs.edit().putBoolean(KEY_AUTO_UPDATE, isChecked).apply()
                 log("Автообновление: ${if (isChecked) "ВКЛ" else "ВЫКЛ"}")
             }
         }
 
-        btnScan = Button(this).apply {
-            text = "Найти и подключить UCDS"
-            textSize = 17f
-            setOnClickListener {
-                if (swDemoMode.isChecked) runDemoInspect() else scanUsb(runProtocolTest = false)
-            }
+        switchesCard.addView(swDemoMode)
+        switchesCard.addView(swAutoUpdate)
+
+        // Основные кнопки
+        btnProtocol = styledButton("Сканировать модули и DTC", "#1976D2", 16f) {
+            if (swDemoMode.isChecked) runDemoProtocol() else scanUsb(runProtocolTest = true)
         }
 
-        btnProtocol = Button(this).apply {
-            text = "Сканировать модули и DTC"
-            textSize = 17f
-            setOnClickListener {
-                if (swDemoMode.isChecked) runDemoProtocol() else scanUsb(runProtocolTest = true)
-            }
+        btnLiveData = styledButton("Живые датчики (Live Data)", "#00796B", 16f) {
+            openLiveDataScreen()
         }
 
-        btnClearDtc = Button(this).apply {
-            text = "Сбросить ошибки (Clear DTC)"
-            textSize = 17f
-            setOnClickListener { confirmAndClearDtc() }
+        btnScan = styledButton("Тест USB / UCDS", "#37474F", 14f) {
+            if (swDemoMode.isChecked) runDemoInspect() else scanUsb(runProtocolTest = false)
         }
 
-        btnSaveReport = Button(this).apply {
-            text = "Сохранить отчёт в Загрузки"
-            textSize = 17f
-            setOnClickListener { saveReportToDownloads() }
+        btnClearDtc = styledButton("Сбросить DTC", "#C62828", 14f) {
+            confirmAndClearDtc()
         }
 
-        btnLiveData = Button(this).apply {
-            text = "Живые датчики (Live Data)"
-            textSize = 17f
-            setOnClickListener { openLiveDataScreen() }
+        btnSaveReport = styledButton("Сохранить отчёт", "#4527A0", 14f) {
+            saveReportToDownloads()
         }
 
-        btnCheckUpdate = Button(this).apply {
-            text = "Проверить обновление APK"
-            textSize = 16f
-            setOnClickListener { checkAndDownloadUpdate(force = true) }
+        btnCheckUpdate = styledButton("Обновить APK", "#263238", 14f) {
+            checkAndDownloadUpdate(force = true)
+        }
+
+        val rowActions1 = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(btnScan, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                setMargins(0, 0, 8, 0)
+            })
+            addView(btnClearDtc, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                setMargins(8, 0, 0, 0)
+            })
+        }
+
+        val rowActions2 = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(btnSaveReport, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                setMargins(0, 0, 8, 0)
+            })
+            addView(btnCheckUpdate, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                setMargins(8, 0, 0, 0)
+            })
+        }
+
+        val logLabel = TextView(this).apply {
+            text = "ЖУРНАЛ ДИАГНОСТИКИ"
+            textSize = 12f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor("#78909C"))
+            setPadding(4, 16, 0, 8)
         }
 
         logView = TextView(this).apply {
             text = if (demoModeEnabled) {
-                "Включён ДЕМО-РЕЖИМ. Нажми кнопку для теста без OTG-кабеля.\n"
+                "[DEMO] Готов к работе без OTG-кабеля.\nНажми «Сканировать модули и DTC».\n"
             } else {
-                "Подключи адаптер UCDS через OTG и нажми кнопку.\n"
+                "[USB] Подключи адаптер UCDS через OTG.\n"
             }
-            textSize = 14f
-            setPadding(0, 20, 0, 0)
+            textSize = 13f
+            typeface = Typeface.MONOSPACE
+            setTextColor(Color.parseColor("#C9D1D9"))
+            setLineSpacing(6f, 1.0f)
         }
 
-        val scroll = ScrollView(this).apply { addView(logView) }
-        layout.addView(swDemoMode)
-        layout.addView(swAutoUpdate)
-        layout.addView(btnScan)
-        layout.addView(btnProtocol)
-        layout.addView(btnClearDtc)
-        layout.addView(btnSaveReport)
-        layout.addView(btnLiveData)
-        layout.addView(btnCheckUpdate)
-        layout.addView(scroll)
+        logScroll = ScrollView(this).apply {
+            background = roundedBg("#0D1117", 18f, "#30363D")
+            setPadding(20, 16, 20, 16)
+            addView(logView)
+        }
+
+        layout.addView(header)
+        layout.addView(switchesCard, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { setMargins(0, 0, 0, 16) })
+
+        layout.addView(btnProtocol, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { setMargins(0, 0, 0, 12) })
+
+        layout.addView(btnLiveData, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { setMargins(0, 0, 0, 12) })
+
+        layout.addView(rowActions1, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { setMargins(0, 0, 0, 12) })
+
+        layout.addView(rowActions2, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ))
+
+        layout.addView(logLabel)
+        layout.addView(logScroll, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            0,
+            1f
+        ))
+
         return layout
     }
 
@@ -322,21 +428,19 @@ class MainActivity : Activity() {
     private fun buildLiveDataScreen(): LinearLayout {
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(32, 32, 32, 32)
+            setPadding(28, 28, 28, 28)
             setBackgroundColor(Color.parseColor("#121212"))
         }
 
-        val btnBack = Button(this).apply {
-            text = "← Назад в меню"
-            textSize = 16f
-            setOnClickListener { closeLiveDataScreen() }
+        val btnBack = styledButton("← Назад в меню", "#37474F", 15f) {
+            closeLiveDataScreen()
         }
 
         tvLiveStatus = TextView(this).apply {
             text = "Режим: ДЕМО | Нажми «Старт»"
             textSize = 15f
             setTextColor(Color.parseColor("#B0BEC5"))
-            setPadding(0, 16, 0, 20)
+            setPadding(4, 18, 0, 20)
         }
 
         val (cardRpm, valRpm) = createSensorCard("Обороты двигателя", "0 RPM", "#4FC3F7")
@@ -352,29 +456,25 @@ class MainActivity : Activity() {
         val row1 = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             addView(cardRpm, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                setMargins(0, 0, 12, 16)
+                setMargins(0, 0, 10, 16)
             })
             addView(cardTemp, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                setMargins(12, 0, 0, 16)
+                setMargins(10, 0, 0, 16)
             })
         }
 
         val row2 = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             addView(cardVolt, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                setMargins(0, 0, 12, 24)
+                setMargins(0, 0, 10, 24)
             })
             addView(cardSpeed, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                setMargins(12, 0, 0, 24)
+                setMargins(10, 0, 0, 24)
             })
         }
 
-        btnLiveToggle = Button(this).apply {
-            text = "Старт опроса датчиков"
-            textSize = 17f
-            setOnClickListener {
-                if (isLivePolling) stopLivePolling() else startLivePolling()
-            }
+        btnLiveToggle = styledButton("Старт опроса датчиков", "#00796B", 16f) {
+            if (isLivePolling) stopLivePolling() else startLivePolling()
         }
 
         layout.addView(btnBack)
@@ -389,7 +489,7 @@ class MainActivity : Activity() {
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(24, 28, 24, 28)
-            setBackgroundColor(Color.parseColor("#1E1E1E"))
+            background = roundedBg("#1E1E1E", 20f, "#2C2C2C")
             gravity = Gravity.CENTER_HORIZONTAL
         }
 
@@ -434,6 +534,7 @@ class MainActivity : Activity() {
         }
         isLivePolling = true
         btnLiveToggle.text = "Стоп"
+        btnLiveToggle.background = roundedBg("#C62828", 20f)
         tvLiveStatus.text = "Режим: ДЕМО | Опрос активен (2 Гц)..."
 
         Thread {
@@ -458,6 +559,7 @@ class MainActivity : Activity() {
     private fun stopLivePolling() {
         isLivePolling = false
         btnLiveToggle.text = "Старт опроса датчиков"
+        btnLiveToggle.background = roundedBg("#00796B", 20f)
         val mode = if (swDemoMode.isChecked) "ДЕМО (без OTG)" else "USB OTG"
         tvLiveStatus.text = "Режим: $mode | Остановлено"
     }
@@ -470,6 +572,7 @@ class MainActivity : Activity() {
 
     private fun log(msg: String) {
         logView.append("$msg\n")
+        logScroll.post { logScroll.fullScroll(View.FOCUS_DOWN) }
     }
 
     private fun setControlsEnabled(enabled: Boolean) {
