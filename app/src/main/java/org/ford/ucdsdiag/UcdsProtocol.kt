@@ -6,11 +6,25 @@ import android.hardware.usb.UsbEndpoint
 import android.hardware.usb.UsbInterface
 import java.io.ByteArrayOutputStream
 
+enum class CanBusType {
+    HS_CAN,
+    MS_CAN
+}
+
+data class CanModuleTarget(
+    val id: Int,
+    val name: String,
+    val bus: CanBusType,
+    val knownSessionRequestHex: String? = null
+)
+
 data class ModuleDtcReport(
     val moduleIdHex: String,
-    val rawFrames: List<String>,
+    val moduleName: String,
+    val bus: CanBusType,
     val dtcCodes: List<String>,
-    val note: String? = null
+    val rawFrames: List<String>,
+    val statusNote: String
 )
 
 class UcdsProtocol(
@@ -22,6 +36,16 @@ class UcdsProtocol(
     private var epInCan: UsbEndpoint? = null    // 0x81
     private var epOutCtrl: UsbEndpoint? = null  // 0x02
     private var epInCtrl: UsbEndpoint? = null   // 0x82
+
+    companion object {
+        val DEFAULT_FORD_MODULES = listOf(
+            CanModuleTarget(0x749, "MS-CAN Module 0x749", CanBusType.MS_CAN, "05ca2662732fc456f970fbb020"),
+            CanModuleTarget(0x720, "IPC (Instrument Cluster)", CanBusType.MS_CAN),
+            CanModuleTarget(0x7E0, "PCM (Engine)", CanBusType.HS_CAN),
+            CanModuleTarget(0x760, "ABS", CanBusType.HS_CAN),
+            CanModuleTarget(0x726, "BCM", CanBusType.HS_CAN)
+        )
+    }
 
     fun open(): Boolean {
         for (i in 0 until device.interfaceCount) {
@@ -118,48 +142,95 @@ class UcdsProtocol(
         return true
     }
 
-    /**
-     * Опрос модуля 0x749 по MS-CAN с разбором ISO-TP и кодов DTC
-     */
-    fun pollModule749Report(onLog: (String) -> Unit): ModuleDtcReport {
-        val rawFrames = mutableListOf<String>()
-        sendCanRaw("050b00000807ff000000000000".hexToBytes())
-        Thread.sleep(50)
-        sendCanRaw("050c07498807ff000000000000".hexToBytes())
-        Thread.sleep(50)
-        sendCanRaw("05ca2662732fc456f970fbb020".hexToBytes())
-
-        val first = waitForCanData(timeoutMs = 1500)
-        if (first == null) {
-            return ModuleDtcReport("0x749", rawFrames, emptyList(), "Нет ответа от модуля")
+    fun setFilter(bus: CanBusType, rxId: Int) {
+        val hi = ((rxId ushr 8) and 0xFF).toByte()
+        val lo = (rxId and 0xFF).toByte()
+        when (bus) {
+            CanBusType.HS_CAN -> {
+                sendCanRaw(byteArrayOf(0x05, 0x0B, hi, lo, 0x08, 0x07, 0xFF.toByte(), 0x00, 0x00, 0x00, 0x00, 0x00, 0x00))
+                sendCanRaw("050c00008807ff000000000000".hexToBytes())
+            }
+            CanBusType.MS_CAN -> {
+                sendCanRaw("050b00000807ff000000000000".hexToBytes())
+                sendCanRaw(byteArrayOf(0x05, 0x0C, hi, lo, 0x88.toByte(), 0x07, 0xFF.toByte(), 0x00, 0x00, 0x00, 0x00, 0x00, 0x00))
+            }
         }
-        rawFrames.add(first.toHex())
-        onLog("RX #1: ${first.toHex()}")
+    }
 
-        // В пакете 22 0A [ID_HI] [ID_LO] [DLC] [CAN_0..CAN_7]: полезная нагрузка CAN начинается с индекса 5
+    fun scanModules(
+        targets: List<CanModuleTarget> = DEFAULT_FORD_MODULES,
+        onLog: (String) -> Unit
+    ): List<ModuleDtcReport> {
+        val reports = mutableListOf<ModuleDtcReport>()
+        onLog("--- Сканирование модулей (${targets.size}) ---")
+
+        for (target in targets) {
+            val idHex = "0x${target.id.toString(16).uppercase()}"
+            onLog("Модуль $idHex (${target.name}, ${target.bus})...")
+
+            setFilter(target.bus, target.id)
+            Thread.sleep(60)
+
+            val reqHex = target.knownSessionRequestHex
+            if (reqHex == null) {
+                reports.add(
+                    ModuleDtcReport(
+                        moduleIdHex = idHex,
+                        moduleName = target.name,
+                        bus = target.bus,
+                        dtcCodes = emptyList(),
+                        rawFrames = emptyList(),
+                        statusNote = "Нет зашифрованного кадра запроса для этой сессии"
+                    )
+                )
+                onLog("  -> пропуск (нет кадра запроса для этой сессии)")
+                continue
+            }
+
+            sendCanRaw(reqHex.hexToBytes())
+            val report = collectModuleResponse(target, timeoutMs = 1200, onLog = onLog)
+            reports.add(report)
+        }
+
+        return reports
+    }
+
+    private fun collectModuleResponse(
+        target: CanModuleTarget,
+        timeoutMs: Int,
+        onLog: (String) -> Unit
+    ): ModuleDtcReport {
+        val idHex = "0x${target.id.toString(16).uppercase()}"
+        val rawFrames = mutableListOf<String>()
+        val first = waitForCanData(timeoutMs = timeoutMs)
+        if (first == null) {
+            onLog("  -> нет ответа от $idHex")
+            return ModuleDtcReport(idHex, target.name, target.bus, emptyList(), rawFrames, "Нет ответа")
+        }
+
+        rawFrames.add(first.toHex())
+        onLog("  RX #1: ${first.toHex()}")
+
         if (first.size < 13) {
-            return ModuleDtcReport("0x749", rawFrames, emptyList(), "Короткий кадр")
+            return ModuleDtcReport(idHex, target.name, target.bus, emptyList(), rawFrames, "Короткий кадр")
         }
 
         val canPayload = ByteArrayOutputStream()
         val pci = first[5].toInt() and 0xFF
 
         if ((pci and 0xF0) == 0x10) {
-            // First Frame ISO-TP: длина в байтах = ((pci & 0x0F) << 8) | first[6]
             val totalLen = ((pci and 0x0F) shl 8) or (first[6].toInt() and 0xFF)
-            // В первом кадре данные начинаются с first[7]
             for (i in 7 until 13) {
                 canPayload.write(first[i].toInt() and 0xFF)
             }
 
-            // Отправляем Flow Control (адаптерный пакет из лога)
             sendCanRaw("056a00a7e017e299537ac15bb0".hexToBytes())
 
             val deadline = System.currentTimeMillis() + 1200
             while (canPayload.size() < totalLen && System.currentTimeMillis() < deadline) {
                 val cf = waitForCanData(timeoutMs = 300) ?: break
                 rawFrames.add(cf.toHex())
-                onLog("RX CF: ${cf.toHex()}")
+                onLog("  RX CF: ${cf.toHex()}")
                 if (cf.size >= 13) {
                     for (i in 6 until 13) {
                         if (canPayload.size() < totalLen) {
@@ -169,7 +240,6 @@ class UcdsProtocol(
                 }
             }
         } else {
-            // Single Frame ISO-TP
             val sfLen = pci and 0x0F
             for (i in 6 until minOf(13, 6 + sfLen)) {
                 canPayload.write(first[i].toInt() and 0xFF)
@@ -177,15 +247,11 @@ class UcdsProtocol(
         }
 
         val payloadBytes = canPayload.toByteArray()
-        onLog("ISO-TP payload: ${payloadBytes.toHex()}")
-
         val dtcs = parseService18Dtc(payloadBytes)
-        return ModuleDtcReport("0x749", rawFrames, dtcs)
+        val note = if (dtcs.isNotEmpty()) "Найдено DTC: ${dtcs.size}" else "Ответ получен (${payloadBytes.toHex()})"
+        return ModuleDtcReport(idHex, target.name, target.bus, dtcs, rawFrames, note)
     }
 
-    /**
-     * Разбор ответа службы 0x18 -> 0x58 [count] [dtc1_hi, dtc1_lo, ...]
-     */
     fun parseService18Dtc(payload: ByteArray): List<String> {
         if (payload.size < 2 || payload[0] != 0x58.toByte()) return emptyList()
         val count = payload[1].toInt() and 0xFF

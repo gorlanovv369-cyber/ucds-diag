@@ -8,24 +8,41 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.Switch
 import android.widget.TextView
+import androidx.core.content.FileProvider
+import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
 
 class MainActivity : Activity() {
     companion object {
         private const val UCDS_VID = 0x0483
         private const val UCDS_PID = 0x1234
         private const val ACTION_USB_PERMISSION = "org.ford.ucdsdiag.USB_PERMISSION"
+
+        // Ключ автообновления приложения
+        private const val PREFS_NAME = "ucds_diag_prefs"
+        private const val KEY_AUTO_UPDATE = "auto_update_enabled"
+        private const val CURRENT_BUILD_TAG = "latest"
+        private const val GITHUB_RELEASES_LATEST_URL =
+            "https://api.github.com/repos/gorlanovv369-cyber/ucds_app/releases/latest"
     }
 
     private lateinit var usbManager: UsbManager
     private lateinit var logView: TextView
     private lateinit var btnScan: Button
     private lateinit var btnProtocol: Button
+    private lateinit var btnCheckUpdate: Button
+    private lateinit var swAutoUpdate: Switch
 
     @Volatile
     private var isBusy = false
@@ -53,33 +70,53 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         usbManager = getSystemService(Context.USB_SERVICE) as UsbManager
+        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val autoUpdateEnabled = prefs.getBoolean(KEY_AUTO_UPDATE, true)
 
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(32, 32, 32, 32)
         }
 
+        swAutoUpdate = Switch(this).apply {
+            text = "Ключ автообновления приложения"
+            textSize = 16f
+            isChecked = autoUpdateEnabled
+            setOnCheckedChangeListener { _, isChecked ->
+                prefs.edit().putBoolean(KEY_AUTO_UPDATE, isChecked).apply()
+                log("Автообновление: ${if (isChecked) "ВКЛ" else "ВЫКЛ"}")
+            }
+        }
+
         btnScan = Button(this).apply {
             text = "Найти и подключить UCDS"
-            textSize = 18f
+            textSize = 17f
             setOnClickListener { scanUsb(runProtocolTest = false) }
         }
 
         btnProtocol = Button(this).apply {
-            text = "Тест протокола и CAN"
-            textSize = 18f
+            text = "Сканировать модули и DTC"
+            textSize = 17f
             setOnClickListener { scanUsb(runProtocolTest = true) }
+        }
+
+        btnCheckUpdate = Button(this).apply {
+            text = "Проверить обновление APK"
+            textSize = 16f
+            setOnClickListener { checkAndDownloadUpdate(force = true) }
         }
 
         logView = TextView(this).apply {
             text = "Подключи адаптер UCDS через OTG и нажми кнопку.\n"
-            textSize = 15f
-            setPadding(0, 24, 0, 0)
+            textSize = 14f
+            setPadding(0, 20, 0, 0)
         }
 
         val scroll = ScrollView(this).apply { addView(logView) }
+        layout.addView(swAutoUpdate)
         layout.addView(btnScan)
         layout.addView(btnProtocol)
+        layout.addView(btnCheckUpdate)
         layout.addView(scroll)
         setContentView(layout)
 
@@ -88,6 +125,10 @@ class MainActivity : Activity() {
             registerReceiver(usbReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
         } else {
             registerReceiver(usbReceiver, filter)
+        }
+
+        if (autoUpdateEnabled) {
+            checkAndDownloadUpdate(force = false)
         }
     }
 
@@ -103,6 +144,112 @@ class MainActivity : Activity() {
     private fun setControlsEnabled(enabled: Boolean) {
         btnScan.isEnabled = enabled
         btnProtocol.isEnabled = enabled
+        btnCheckUpdate.isEnabled = enabled
+    }
+
+    private fun checkAndDownloadUpdate(force: Boolean) {
+        if (!force && !swAutoUpdate.isChecked) return
+        if (isBusy) return
+
+        isBusy = true
+        setControlsEnabled(false)
+        log("Проверяю обновления на GitHub...")
+
+        Thread {
+            try {
+                val conn = (URL(GITHUB_RELEASES_LATEST_URL).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    setRequestProperty("Accept", "application/vnd.github+json")
+                    setRequestProperty("User-Agent", "UCDS-Diag-Android")
+                    connectTimeout = 8000
+                    readTimeout = 8000
+                }
+
+                if (conn.responseCode !in 200..299) {
+                    runOnUiThread { log("Релиз не найден (HTTP ${conn.responseCode}).") }
+                    conn.disconnect()
+                    return@Thread
+                }
+
+                val body = conn.inputStream.bufferedReader().use { it.readText() }
+                conn.disconnect()
+
+                val json = JSONObject(body)
+                val tagName = json.optString("tag_name", "")
+                val assets = json.optJSONArray("assets")
+                var apkUrl: String? = null
+                var apkName = "app-debug.apk"
+
+                if (assets != null) {
+                    for (i in 0 until assets.length()) {
+                        val asset = assets.getJSONObject(i)
+                        val name = asset.optString("name", "")
+                        if (name.endsWith(".apk")) {
+                            apkName = name
+                            apkUrl = asset.optString("browser_download_url", null)
+                            break
+                        }
+                    }
+                }
+
+                if (apkUrl == null) {
+                    runOnUiThread { log("В релизе ($tagName) нет .apk файла.") }
+                    return@Thread
+                }
+
+                runOnUiThread { log("Найден APK ($tagName): скачиваю $apkName...") }
+
+                val outDir = File("/sdcard/Download/UCDS_Diag_APK")
+                if (!outDir.exists()) outDir.mkdirs()
+                val outFile = File(outDir, apkName)
+
+                val dlConn = (URL(apkUrl).openConnection() as HttpURLConnection).apply {
+                    setRequestProperty("User-Agent", "UCDS-Diag-Android")
+                    connectTimeout = 10000
+                    readTimeout = 20000
+                }
+                dlConn.inputStream.use { input ->
+                    FileOutputStream(outFile).use { output ->
+                        input.copyTo(output)
+                    }
+                }
+                dlConn.disconnect()
+
+                runOnUiThread {
+                    log("APK сохранён: ${outFile.absolutePath} (${outFile.length()} Б)")
+                    installApk(outFile)
+                }
+            } catch (e: Exception) {
+                runOnUiThread { log("Ошибка автообновления: ${e.message}") }
+            } finally {
+                runOnUiThread {
+                    isBusy = false
+                    setControlsEnabled(true)
+                }
+            }
+        }.start()
+    }
+
+    private fun installApk(apkFile: File) {
+        try {
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                val uri: Uri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    FileProvider.getUriForFile(
+                        this@MainActivity,
+                        "${packageName}.fileprovider",
+                        apkFile
+                    )
+                } else {
+                    Uri.fromFile(apkFile)
+                }
+                setDataAndType(uri, "application/vnd.android.package-archive")
+            }
+            startActivity(intent)
+        } catch (_: Exception) {
+            log("Установи APK вручную из папки: ${apkFile.absolutePath}")
+        }
     }
 
     private fun scanUsb(runProtocolTest: Boolean) {
@@ -187,14 +334,18 @@ class MainActivity : Activity() {
                         runOnUiThread { log(msg) }
                     }
                     if (ok) {
-                        val report = ucds.pollModule749Report { msg ->
+                        val reports = ucds.scanModules { msg ->
                             runOnUiThread { log(msg) }
                         }
                         runOnUiThread {
-                            if (report.dtcCodes.isNotEmpty()) {
-                                log("DTC (${report.moduleIdHex}): ${report.dtcCodes.joinToString(", ")}")
-                            } else {
-                                log("DTC (${report.moduleIdHex}): коды не найдены (${report.note ?: "пусто"})")
+                            log("=== СВОДКА DTC ===")
+                            for (rep in reports) {
+                                val dtcText = if (rep.dtcCodes.isNotEmpty()) {
+                                    rep.dtcCodes.joinToString(", ")
+                                } else {
+                                    rep.statusNote
+                                }
+                                log("${rep.moduleIdHex} (${rep.moduleName}): $dtcText")
                             }
                         }
                     }
