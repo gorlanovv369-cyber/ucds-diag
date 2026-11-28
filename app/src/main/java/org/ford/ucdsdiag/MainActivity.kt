@@ -16,7 +16,6 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
-import androidx.core.content.FileProvider
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
@@ -32,9 +31,8 @@ class MainActivity : Activity() {
         // Ключ автообновления приложения
         private const val PREFS_NAME = "ucds_diag_prefs"
         private const val KEY_AUTO_UPDATE = "auto_update_enabled"
-        private const val CURRENT_BUILD_TAG = "latest"
         private const val GITHUB_RELEASES_LATEST_URL =
-            "https://api.github.com/repos/gorlanovv369-cyber/ucds_app/releases/latest"
+            "https://api.github.com/repos/gorlanovv369-cyber/ucds-diag/releases/latest"
     }
 
     private lateinit var usbManager: UsbManager
@@ -234,17 +232,7 @@ class MainActivity : Activity() {
         try {
             val intent = Intent(Intent.ACTION_VIEW).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                val uri: Uri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                    FileProvider.getUriForFile(
-                        this@MainActivity,
-                        "${packageName}.fileprovider",
-                        apkFile
-                    )
-                } else {
-                    Uri.fromFile(apkFile)
-                }
-                setDataAndType(uri, "application/vnd.android.package-archive")
+                setDataAndType(Uri.fromFile(apkFile), "application/vnd.android.package-archive")
             }
             startActivity(intent)
         } catch (_: Exception) {
