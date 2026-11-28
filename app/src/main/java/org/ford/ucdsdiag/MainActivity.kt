@@ -9,7 +9,6 @@ import android.content.IntentFilter
 import android.content.pm.PackageInstaller
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
-import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.widget.Button
@@ -17,7 +16,6 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
-import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
@@ -30,9 +28,9 @@ class MainActivity : Activity() {
         private const val ACTION_USB_PERMISSION = "org.ford.ucdsdiag.USB_PERMISSION"
         private const val ACTION_INSTALL_COMPLETE = "org.ford.ucdsdiag.INSTALL_COMPLETE"
 
-        // Ключ автообновления приложения
         private const val PREFS_NAME = "ucds_diag_prefs"
         private const val KEY_AUTO_UPDATE = "auto_update_enabled"
+        private const val KEY_DEMO_MODE = "demo_mode_enabled"
         private const val GITHUB_APK_DIRECT_URL =
             "https://github.com/gorlanovv369-cyber/ucds-diag/releases/latest/download/app-debug.apk"
     }
@@ -43,6 +41,7 @@ class MainActivity : Activity() {
     private lateinit var btnProtocol: Button
     private lateinit var btnCheckUpdate: Button
     private lateinit var swAutoUpdate: Switch
+    private lateinit var swDemoMode: Switch
 
     @Volatile
     private var isBusy = false
@@ -67,9 +66,13 @@ class MainActivity : Activity() {
                 val st = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, -1)
                 if (st == PackageInstaller.STATUS_PENDING_USER_ACTION) {
                     @Suppress("DEPRECATION")
-                    intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)?.let { startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
-                } else if (st == PackageInstaller.STATUS_SUCCESS) log("Обновление установлено!")
-                else log("Ошибка установки: код $st")
+                    intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
+                        ?.let { startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                } else if (st == PackageInstaller.STATUS_SUCCESS) {
+                    log("Обновление установлено!")
+                } else {
+                    log("Ошибка установки: код $st")
+                }
             }
         }
     }
@@ -79,10 +82,21 @@ class MainActivity : Activity() {
         usbManager = getSystemService(Context.USB_SERVICE) as UsbManager
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val autoUpdateEnabled = prefs.getBoolean(KEY_AUTO_UPDATE, true)
+        val demoModeEnabled = prefs.getBoolean(KEY_DEMO_MODE, true)
 
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(32, 32, 32, 32)
+        }
+
+        swDemoMode = Switch(this).apply {
+            text = "Демо-режим (без OTG кабеля)"
+            textSize = 16f
+            isChecked = demoModeEnabled
+            setOnCheckedChangeListener { _, isChecked ->
+                prefs.edit().putBoolean(KEY_DEMO_MODE, isChecked).apply()
+                log("Режим работы: ${if (isChecked) "ДЕМО (эмулятор)" else "РЕАЛЬНЫЙ USB OTG"}")
+            }
         }
 
         swAutoUpdate = Switch(this).apply {
@@ -98,13 +112,17 @@ class MainActivity : Activity() {
         btnScan = Button(this).apply {
             text = "Найти и подключить UCDS"
             textSize = 17f
-            setOnClickListener { scanUsb(runProtocolTest = false) }
+            setOnClickListener {
+                if (swDemoMode.isChecked) runDemoInspect() else scanUsb(runProtocolTest = false)
+            }
         }
 
         btnProtocol = Button(this).apply {
             text = "Сканировать модули и DTC"
             textSize = 17f
-            setOnClickListener { scanUsb(runProtocolTest = true) }
+            setOnClickListener {
+                if (swDemoMode.isChecked) runDemoProtocol() else scanUsb(runProtocolTest = true)
+            }
         }
 
         btnCheckUpdate = Button(this).apply {
@@ -114,12 +132,17 @@ class MainActivity : Activity() {
         }
 
         logView = TextView(this).apply {
-            text = "Подключи адаптер UCDS через OTG и нажми кнопку.\n"
+            text = if (demoModeEnabled) {
+                "Включён ДЕМО-РЕЖИМ. Нажми кнопку для теста без OTG-кабеля.\n"
+            } else {
+                "Подключи адаптер UCDS через OTG и нажми кнопку.\n"
+            }
             textSize = 14f
             setPadding(0, 20, 0, 0)
         }
 
         val scroll = ScrollView(this).apply { addView(logView) }
+        layout.addView(swDemoMode)
         layout.addView(swAutoUpdate)
         layout.addView(btnScan)
         layout.addView(btnProtocol)
@@ -127,7 +150,10 @@ class MainActivity : Activity() {
         layout.addView(scroll)
         setContentView(layout)
 
-        val filter = IntentFilter().apply { addAction(ACTION_USB_PERMISSION); addAction(ACTION_INSTALL_COMPLETE) }
+        val filter = IntentFilter().apply {
+            addAction(ACTION_USB_PERMISSION)
+            addAction(ACTION_INSTALL_COMPLETE)
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             registerReceiver(usbReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
         } else {
@@ -154,6 +180,48 @@ class MainActivity : Activity() {
         btnCheckUpdate.isEnabled = enabled
     }
 
+    private fun printDtcSummary(reports: List<ModuleDtcReport>) {
+        log("\n=== СВОДКА DTC ===")
+        for (rep in reports) {
+            if (rep.dtcCodes.isNotEmpty()) {
+                log("${rep.moduleIdHex} (${rep.moduleName}):")
+                for (code in rep.dtcCodes) {
+                    log("  • ${DtcDictionary.describe(code)}")
+                }
+            } else {
+                log("${rep.moduleIdHex} (${rep.moduleName}): ${rep.statusNote}")
+            }
+        }
+    }
+
+    private fun runDemoInspect() {
+        if (isBusy) return
+        logView.text = ""
+        UcdsEmulator.inspectDemo { log(it) }
+    }
+
+    private fun runDemoProtocol() {
+        if (isBusy) return
+        isBusy = true
+        setControlsEnabled(false)
+        logView.text = ""
+
+        Thread {
+            try {
+                val reports = UcdsEmulator.runDemoScan { msg ->
+                    runOnUiThread { log(msg) }
+                }
+                runOnUiThread { printDtcSummary(reports) }
+            } finally {
+                runOnUiThread {
+                    isBusy = false
+                    setControlsEnabled(true)
+                    log("\n[DEMO] Обмен завершён.")
+                }
+            }
+        }.start()
+    }
+
     private fun checkAndDownloadUpdate(force: Boolean) {
         if (!force && !swAutoUpdate.isChecked) return
         if (isBusy) return
@@ -165,7 +233,6 @@ class MainActivity : Activity() {
         Thread {
             try {
                 val outFile = File(cacheDir, "app-debug.apk")
-
                 val conn = (URL(GITHUB_APK_DIRECT_URL).openConnection() as HttpURLConnection).apply {
                     instanceFollowRedirects = true
                     setRequestProperty("User-Agent", "UCDS-Diag-Android")
@@ -204,13 +271,31 @@ class MainActivity : Activity() {
     private fun installApk(apkFile: File) {
         try {
             val pi = packageManager.packageInstaller
-            val sid = pi.createSession(PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL))
+            val sid = pi.createSession(
+                PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
+            )
             pi.openSession(sid).use { ses ->
-                ses.openWrite("app.apk", 0, apkFile.length()).use { o -> apkFile.inputStream().use { it.copyTo(o) }; ses.fsync(o) }
-                val fl = if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT else PendingIntent.FLAG_UPDATE_CURRENT
-                ses.commit(PendingIntent.getBroadcast(this, sid, Intent(ACTION_INSTALL_COMPLETE).setPackage(packageName), fl).intentSender)
+                ses.openWrite("app.apk", 0, apkFile.length()).use { o ->
+                    apkFile.inputStream().use { it.copyTo(o) }
+                    ses.fsync(o)
+                }
+                val fl = if (Build.VERSION.SDK_INT >= 31) {
+                    PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+                } else {
+                    PendingIntent.FLAG_UPDATE_CURRENT
+                }
+                ses.commit(
+                    PendingIntent.getBroadcast(
+                        this,
+                        sid,
+                        Intent(ACTION_INSTALL_COMPLETE).setPackage(packageName),
+                        fl
+                    ).intentSender
+                )
             }
-        } catch (ex: Exception) { log("Ошибка установщика: ${ex.message}") }
+        } catch (ex: Exception) {
+            log("Ошибка установщика: ${ex.message}")
+        }
     }
 
     private fun scanUsb(runProtocolTest: Boolean) {
@@ -298,17 +383,7 @@ class MainActivity : Activity() {
                         val reports = ucds.scanModules { msg ->
                             runOnUiThread { log(msg) }
                         }
-                        runOnUiThread {
-                            log("=== СВОДКА DTC ===")
-                            for (rep in reports) {
-                                val dtcText = if (rep.dtcCodes.isNotEmpty()) {
-                                    rep.dtcCodes.joinToString(", ")
-                                } else {
-                                    rep.statusNote
-                                }
-                                log("${rep.moduleIdHex} (${rep.moduleName}): $dtcText")
-                            }
-                        }
+                        runOnUiThread { printDtcSummary(reports) }
                     }
                 } finally {
                     ucds.close()
