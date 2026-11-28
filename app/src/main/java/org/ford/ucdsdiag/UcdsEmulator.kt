@@ -30,8 +30,11 @@ object DtcDictionary {
 }
 
 object UcdsEmulator {
+    @Volatile
+    private var demoDtcsCleared = false
+
     fun readDemoLiveData(tick: Int): LiveDataSnapshot {
-        val wave = (sin(tick * 0.25) + 1.0) / 2.0 // 0.0 .. 1.0
+        val wave = (sin(tick * 0.25) + 1.0) / 2.0
         val rpm = (780 + wave * 1850).roundToInt()
         val coolant = (88 + sin(tick * 0.1) * 3.0).roundToInt()
         val voltage = 14.1 + sin(tick * 0.2) * 0.2
@@ -56,6 +59,24 @@ object UcdsEmulator {
         onLog("[DEMO] Тест адаптера завершён успешно.")
     }
 
+    fun clearDemoDtc(onLog: (String) -> Unit) {
+        onLog("--- [DEMO] Сброс ошибок DTC (Service 0x14) ---")
+        val modules = listOf(
+            "0x749 (MS-CAN Module 0x749)",
+            "0x720 (IPC Приборная панель)",
+            "0x7E0 (PCM Двигатель 1.6 АКПП)",
+            "0x760 (ABS)",
+            "0x726 (BCM Модуль кузова)"
+        )
+        for (mod in modules) {
+            onLog("Отправка 14 FF FF -> $mod")
+            Thread.sleep(250)
+            onLog("  RX: 54 (OK — ошибки очищены)")
+        }
+        demoDtcsCleared = true
+        onLog("[DEMO] Все ошибки DTC успешно сброшены!")
+    }
+
     fun runDemoScan(onLog: (String) -> Unit): List<ModuleDtcReport> {
         onLog("[DEMO] Запуск протокола UCDS (Ford Focus 2)...")
         Thread.sleep(250)
@@ -66,52 +87,27 @@ object UcdsEmulator {
         onLog("5. CAN-режим активирован (HS-CAN / MS-CAN)")
         Thread.sleep(250)
 
-        val demoResults = listOf(
-            ModuleDtcReport(
-                moduleIdHex = "0x749",
-                moduleName = "MS-CAN Module 0x749",
-                bus = CanBusType.MS_CAN,
-                dtcCodes = emptyList(),
-                rawFrames = listOf("05 00 00 07 49 02 58 00"),
-                statusNote = "Ошибок нет"
-            ),
-            ModuleDtcReport(
-                moduleIdHex = "0x720",
-                moduleName = "IPC (Приборная панель)",
-                bus = CanBusType.MS_CAN,
-                dtcCodes = listOf("U1900", "B1318"),
-                rawFrames = listOf("05 00 00 07 20 06 58 02 D9 00 93 18"),
-                statusNote = "Найдено DTC: 2"
-            ),
-            ModuleDtcReport(
-                moduleIdHex = "0x7E0",
-                moduleName = "PCM (Двигатель 1.6 АКПП)",
-                bus = CanBusType.HS_CAN,
-                dtcCodes = listOf("P0420"),
-                rawFrames = listOf("05 00 00 07 E8 04 58 01 04 20"),
-                statusNote = "Найдено DTC: 1"
-            ),
-            ModuleDtcReport(
-                moduleIdHex = "0x760",
-                moduleName = "ABS",
-                bus = CanBusType.HS_CAN,
-                dtcCodes = emptyList(),
-                rawFrames = listOf("05 00 00 07 68 02 58 00"),
-                statusNote = "Ошибок нет"
-            ),
-            ModuleDtcReport(
-                moduleIdHex = "0x726",
-                moduleName = "BCM (Модуль кузова)",
-                bus = CanBusType.HS_CAN,
-                dtcCodes = listOf("U0155"),
-                rawFrames = listOf("05 00 00 07 2E 04 58 01 C1 55"),
-                statusNote = "Найдено DTC: 1"
+        val demoResults = if (demoDtcsCleared) {
+            listOf(
+                ModuleDtcReport("0x749", "MS-CAN Module 0x749", CanBusType.MS_CAN, emptyList(), listOf("05 00 00 07 49 02 58 00"), "Ошибок нет"),
+                ModuleDtcReport("0x720", "IPC (Приборная панель)", CanBusType.MS_CAN, emptyList(), listOf("05 00 00 07 20 02 58 00"), "Ошибок нет"),
+                ModuleDtcReport("0x7E0", "PCM (Двигатель 1.6 АКПП)", CanBusType.HS_CAN, emptyList(), listOf("05 00 00 07 E8 02 58 00"), "Ошибок нет"),
+                ModuleDtcReport("0x760", "ABS", CanBusType.HS_CAN, emptyList(), listOf("05 00 00 07 68 02 58 00"), "Ошибок нет"),
+                ModuleDtcReport("0x726", "BCM (Модуль кузова)", CanBusType.HS_CAN, emptyList(), listOf("05 00 00 07 2E 02 58 00"), "Ошибок нет")
             )
-        )
+        } else {
+            listOf(
+                ModuleDtcReport("0x749", "MS-CAN Module 0x749", CanBusType.MS_CAN, emptyList(), listOf("05 00 00 07 49 02 58 00"), "Ошибок нет"),
+                ModuleDtcReport("0x720", "IPC (Приборная панель)", CanBusType.MS_CAN, listOf("U1900", "B1318"), listOf("05 00 00 07 20 06 58 02 D9 00 93 18"), "Найдено DTC: 2"),
+                ModuleDtcReport("0x7E0", "PCM (Двигатель 1.6 АКПП)", CanBusType.HS_CAN, listOf("P0420"), listOf("05 00 00 07 E8 04 58 01 04 20"), "Найдено DTC: 1"),
+                ModuleDtcReport("0x760", "ABS", CanBusType.HS_CAN, emptyList(), listOf("05 00 00 07 68 02 58 00"), "Ошибок нет"),
+                ModuleDtcReport("0x726", "BCM (Модуль кузова)", CanBusType.HS_CAN, listOf("U0155"), listOf("05 00 00 07 2E 04 58 01 C1 55"), "Найдено DTC: 1")
+            )
+        }
 
         onLog("--- Сканирование модулей (${demoResults.size}) ---")
         for (rep in demoResults) {
-            onLog("Модуль ${rep.moduleIdHex} (${rep.moduleName},${rep.bus})...")
+            onLog("Модуль ${rep.moduleIdHex} (${rep.moduleName}, ${rep.bus})...")
             Thread.sleep(300)
             onLog("  RX: ${rep.rawFrames.firstOrNull() ?: "-"}")
         }

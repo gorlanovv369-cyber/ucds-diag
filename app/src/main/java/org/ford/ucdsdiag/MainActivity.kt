@@ -1,6 +1,7 @@
 package org.ford.ucdsdiag
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -48,6 +49,7 @@ class MainActivity : Activity() {
     private lateinit var logView: TextView
     private lateinit var btnScan: Button
     private lateinit var btnProtocol: Button
+    private lateinit var btnClearDtc: Button
     private lateinit var btnLiveData: Button
     private lateinit var btnCheckUpdate: Button
     private lateinit var swAutoUpdate: Switch
@@ -179,6 +181,12 @@ class MainActivity : Activity() {
             }
         }
 
+        btnClearDtc = Button(this).apply {
+            text = "Сбросить ошибки (Clear DTC)"
+            textSize = 17f
+            setOnClickListener { confirmAndClearDtc() }
+        }
+
         btnLiveData = Button(this).apply {
             text = "Живые датчики (Live Data)"
             textSize = 17f
@@ -206,10 +214,48 @@ class MainActivity : Activity() {
         layout.addView(swAutoUpdate)
         layout.addView(btnScan)
         layout.addView(btnProtocol)
+        layout.addView(btnClearDtc)
         layout.addView(btnLiveData)
         layout.addView(btnCheckUpdate)
         layout.addView(scroll)
         return layout
+    }
+
+    private fun confirmAndClearDtc() {
+        if (isBusy) return
+        val modeLabel = if (swDemoMode.isChecked) "в ДЕМО-режиме" else "в реальных блоках авто (USB)"
+        AlertDialog.Builder(this)
+            .setTitle("Сброс ошибок DTC")
+            .setMessage("Точно очистить все ошибки DTC $modeLabel?")
+            .setPositiveButton("Сбросить") { _, _ ->
+                if (swDemoMode.isChecked) {
+                    runDemoClearDtc()
+                } else {
+                    logView.text = "--- Сброс DTC (USB) ---\nПодключи OTG-кабель (команда 0x14 будет активна после подключения адаптера).\n"
+                }
+            }
+            .setNegativeButton("Отмена", null)
+            .show()
+    }
+
+    private fun runDemoClearDtc() {
+        isBusy = true
+        setControlsEnabled(false)
+        logView.text = ""
+
+        Thread {
+            try {
+                UcdsEmulator.clearDemoDtc { msg ->
+                    runOnUiThread { log(msg) }
+                }
+            } finally {
+                runOnUiThread {
+                    isBusy = false
+                    setControlsEnabled(true)
+                    log("\nТеперь нажми «Сканировать модули и DTC», чтобы убедиться, что ошибок нет.")
+                }
+            }
+        }.start()
     }
 
     private fun buildLiveDataScreen(): LinearLayout {
@@ -368,6 +414,7 @@ class MainActivity : Activity() {
     private fun setControlsEnabled(enabled: Boolean) {
         btnScan.isEnabled = enabled
         btnProtocol.isEnabled = enabled
+        btnClearDtc.isEnabled = enabled
         btnLiveData.isEnabled = enabled
         btnCheckUpdate.isEnabled = enabled
     }
