@@ -1,4 +1,4 @@
-name: Build UCDS APK
+name: Build UCDS Kotlin APK
 
 on:
   push:
@@ -7,32 +7,26 @@ on:
 
 jobs:
   build:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install system dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            git zip unzip openjdk-17-jdk python3-pip autoconf libtool libtool-bin \
-            pkg-config zlib1g-dev libncurses5-dev libncursesw5-dev libtinfo5 \
-            cmake libffi-dev libssl-dev automake
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
 
-      - name: Install Buildozer and Cython
-        run: |
-          pip3 install --upgrade pip setuptools wheel
-          pip3 install --upgrade buildozer cython==0.29.36
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
 
-      - name: Build APK
-        env:
-          PIP_NO_BINARY: charset-normalizer
-          CHARSET_NORMALIZER_USE_MYPYC: "0"
-        run: |
-          yes | buildozer -v android debug
+      - name: Build Debug APK
+        run: gradle assembleDebug
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: UCDS_Diag_APK
-          path: bin/*.apk
+          path: app/build/outputs/apk/debug/app-debug.apk
