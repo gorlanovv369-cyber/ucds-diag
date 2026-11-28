@@ -31,8 +31,8 @@ class MainActivity : Activity() {
         // Ключ автообновления приложения
         private const val PREFS_NAME = "ucds_diag_prefs"
         private const val KEY_AUTO_UPDATE = "auto_update_enabled"
-        private const val GITHUB_RELEASES_LATEST_URL =
-            "https://api.github.com/repos/gorlanovv369-cyber/ucds-diag/releases/latest"
+        private const val GITHUB_APK_DIRECT_URL =
+            "https://github.com/gorlanovv369-cyber/ucds-diag/releases/latest/download/app-debug.apk"
     }
 
     private lateinit var usbManager: UsbManager
@@ -151,67 +151,33 @@ class MainActivity : Activity() {
 
         isBusy = true
         setControlsEnabled(false)
-        log("Проверяю обновления на GitHub...")
+        log("Скачиваю свежий APK с GitHub...")
 
         Thread {
             try {
-                val conn = (URL(GITHUB_RELEASES_LATEST_URL).openConnection() as HttpURLConnection).apply {
-                    requestMethod = "GET"
-                    setRequestProperty("Accept", "application/vnd.github+json")
-                    setRequestProperty("User-Agent", "UCDS-Diag-Android")
-                    connectTimeout = 8000
-                    readTimeout = 8000
-                }
-
-                if (conn.responseCode !in 200..299) {
-                    runOnUiThread { log("Релиз не найден (HTTP ${conn.responseCode}).") }
-                    conn.disconnect()
-                    return@Thread
-                }
-
-                val body = conn.inputStream.bufferedReader().use { it.readText() }
-                conn.disconnect()
-
-                val json = JSONObject(body)
-                val tagName = json.optString("tag_name", "")
-                val assets = json.optJSONArray("assets")
-                var apkUrl: String? = null
-                var apkName = "app-debug.apk"
-
-                if (assets != null) {
-                    for (i in 0 until assets.length()) {
-                        val asset = assets.getJSONObject(i)
-                        val name = asset.optString("name", "")
-                        if (name.endsWith(".apk")) {
-                            apkName = name
-                            apkUrl = asset.optString("browser_download_url", null)
-                            break
-                        }
-                    }
-                }
-
-                if (apkUrl == null) {
-                    runOnUiThread { log("В релизе ($tagName) нет .apk файла.") }
-                    return@Thread
-                }
-
-                runOnUiThread { log("Найден APK ($tagName): скачиваю $apkName...") }
-
                 val outDir = File("/sdcard/Download/UCDS_Diag_APK")
                 if (!outDir.exists()) outDir.mkdirs()
-                val outFile = File(outDir, apkName)
+                val outFile = File(outDir, "app-debug.apk")
 
-                val dlConn = (URL(apkUrl).openConnection() as HttpURLConnection).apply {
+                val conn = (URL(GITHUB_APK_DIRECT_URL).openConnection() as HttpURLConnection).apply {
+                    instanceFollowRedirects = true
                     setRequestProperty("User-Agent", "UCDS-Diag-Android")
                     connectTimeout = 10000
                     readTimeout = 20000
                 }
-                dlConn.inputStream.use { input ->
+
+                if (conn.responseCode !in 200..299) {
+                    runOnUiThread { log("APK не найден (HTTP ${conn.responseCode}). Проверь релиз latest.") }
+                    conn.disconnect()
+                    return@Thread
+                }
+
+                conn.inputStream.use { input ->
                     FileOutputStream(outFile).use { output ->
                         input.copyTo(output)
                     }
                 }
-                dlConn.disconnect()
+                conn.disconnect()
 
                 runOnUiThread {
                     log("APK сохранён: ${outFile.absolutePath} (${outFile.length()} Б)")
