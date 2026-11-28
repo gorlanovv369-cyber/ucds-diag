@@ -35,6 +35,7 @@ class MainActivity : Activity() {
 
         private const val PREFS_NAME = "ucds_diag_prefs"
         private const val KEY_AUTO_UPDATE = "auto_update_enabled"
+        private const val KEY_LAST_ETAG = "last_apk_etag"
         private const val KEY_DEMO_MODE = "demo_mode_enabled"
         private const val GITHUB_APK_DIRECT_URL =
             "https://github.com/gorlanovv369-cyber/ucds-diag/releases/latest/download/app-debug.apk"
@@ -101,7 +102,7 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         usbManager = getSystemService(Context.USB_SERVICE) as UsbManager
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val autoUpdateEnabled = prefs.getBoolean(KEY_AUTO_UPDATE, true)
+        val autoUpdateEnabled = prefs.getBoolean(KEY_AUTO_UPDATE, false)
         val demoModeEnabled = prefs.getBoolean(KEY_DEMO_MODE, true)
 
         val root = LinearLayout(this).apply {
@@ -435,6 +436,18 @@ class MainActivity : Activity() {
                     runOnUiThread { log("APK не найден (HTTP ${conn.responseCode}). Проверь релиз latest.") }
                     conn.disconnect()
                     return@Thread
+                }
+
+                val etag = conn.getHeaderField("ETag") ?: conn.getHeaderField("Last-Modified") ?: ""
+                val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                val savedEtag = prefs.getString(KEY_LAST_ETAG, "")
+                if (!force && etag.isNotEmpty() && etag == savedEtag) {
+                    runOnUiThread { log("Установлена актуальная версия APK.") }
+                    conn.disconnect()
+                    return@Thread
+                }
+                if (etag.isNotEmpty()) {
+                    prefs.edit().putString(KEY_LAST_ETAG, etag).apply()
                 }
 
                 conn.inputStream.use { input ->
