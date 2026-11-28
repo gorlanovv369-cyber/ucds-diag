@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -14,6 +15,8 @@ import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
+import android.provider.MediaStore
 import android.view.Gravity
 import android.view.View
 import android.widget.Button
@@ -25,6 +28,8 @@ import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 
 class MainActivity : Activity() {
@@ -50,6 +55,7 @@ class MainActivity : Activity() {
     private lateinit var btnScan: Button
     private lateinit var btnProtocol: Button
     private lateinit var btnClearDtc: Button
+    private lateinit var btnSaveReport: Button
     private lateinit var btnLiveData: Button
     private lateinit var btnCheckUpdate: Button
     private lateinit var swAutoUpdate: Switch
@@ -187,6 +193,12 @@ class MainActivity : Activity() {
             setOnClickListener { confirmAndClearDtc() }
         }
 
+        btnSaveReport = Button(this).apply {
+            text = "Сохранить отчёт в Загрузки"
+            textSize = 17f
+            setOnClickListener { saveReportToDownloads() }
+        }
+
         btnLiveData = Button(this).apply {
             text = "Живые датчики (Live Data)"
             textSize = 17f
@@ -215,10 +227,59 @@ class MainActivity : Activity() {
         layout.addView(btnScan)
         layout.addView(btnProtocol)
         layout.addView(btnClearDtc)
+        layout.addView(btnSaveReport)
         layout.addView(btnLiveData)
         layout.addView(btnCheckUpdate)
         layout.addView(scroll)
         return layout
+    }
+
+    private fun saveReportToDownloads() {
+        val logContent = logView.text?.toString()?.trim().orEmpty()
+        if (logContent.isEmpty()) {
+            log("Нечего сохранять — сначала выполни сканирование.")
+            return
+        }
+
+        val stamp = SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.US).format(Date())
+        val humanDate = SimpleDateFormat("dd.MM.yyyy HH:mm:ss", Locale.US).format(Date())
+        val mode = if (swDemoMode.isChecked) "DEMO" else "USB OTG"
+        val fileName = "UCDS_Report_$stamp.txt"
+
+        val reportText = buildString {
+            appendLine("=== ОТЧЁТ ДИАГНОСТИКИ UCDS ===")
+            appendLine("Дата: $humanDate")
+            appendLine("Режим: $mode")
+            appendLine("==============================")
+            appendLine()
+            appendLine(logContent)
+        }
+
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val values = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+                    put(MediaStore.Downloads.MIME_TYPE, "text/plain")
+                    put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                }
+                val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                if (uri != null) {
+                    contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(reportText.toByteArray(Charsets.UTF_8))
+                    }
+                    log("\nОтчёт сохранён в Загрузки: $fileName")
+                } else {
+                    log("\nОшибка: не удалось создать файл в Загрузках.")
+                }
+            } else {
+                val dir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: filesDir
+                val file = File(dir, fileName)
+                file.writeText(reportText, Charsets.UTF_8)
+                log("\nОтчёт сохранён: ${file.absolutePath}")
+            }
+        } catch (e: Exception) {
+            log("\nОшибка сохранения отчёта: ${e.message}")
+        }
     }
 
     private fun confirmAndClearDtc() {
@@ -415,6 +476,7 @@ class MainActivity : Activity() {
         btnScan.isEnabled = enabled
         btnProtocol.isEnabled = enabled
         btnClearDtc.isEnabled = enabled
+        btnSaveReport.isEnabled = enabled
         btnLiveData.isEnabled = enabled
         btnCheckUpdate.isEnabled = enabled
     }
