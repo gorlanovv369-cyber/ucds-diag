@@ -5,6 +5,9 @@ on:
     branches: [ "main" ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -22,6 +25,9 @@ jobs:
         with:
           gradle-version: '8.7'
 
+      - name: Decode Keystore
+        run: echo "${{ secrets.UCDS_KEYSTORE_B64 }}" | base64 -d > app/ucds_debug.keystore
+
       - name: Build Debug APK
         run: gradle assembleDebug
 
@@ -30,3 +36,8 @@ jobs:
         with:
           name: UCDS_Diag_APK
           path: app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Upload APK to Latest Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload latest app/build/outputs/apk/debug/app-debug.apk --clobber

@@ -15,6 +15,15 @@ android {
         versionName = "0.1"
     }
 
+    signingConfigs {
+        getByName("debug") {
+            storeFile = file("ucds_debug.keystore")
+            storePassword = "ucds1234"
+            keyAlias = "ucds"
+            keyPassword = "ucds1234"
+        }
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
