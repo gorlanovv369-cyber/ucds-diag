@@ -6,7 +6,7 @@ source.dir = .
 source.include_exts = py,png,jpg,kv,atlas,xml
 version = 0.1
 
-requirements = python3,kivy,usb4a
+requirements = python3,kivy,usb4a,charset-normalizer==3.3.2
 orientation = portrait
 fullscreen = 0
 
