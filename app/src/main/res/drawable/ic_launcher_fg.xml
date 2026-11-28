@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Корпус разъёма OBD-II -->
+    <path
+        android:fillColor="#0F2233"
+        android:strokeColor="#4FC3F7"
+        android:strokeWidth="3.5"
+        android:strokeLineJoin="round"
+        android:pathData="M26,38 C26,35 28,33 31,33 L77,33 C80,33 82,35 82,38 L76,70 C75.5,73 73,75 70,75 L38,75 C35,75 32.5,73 32,70 Z" />
+    <!-- Ключ разъёма сверху -->
+    <path
+        android:fillColor="#4FC3F7"
+        android:pathData="M48,33 L60,33 L60,38 L48,38 Z" />
+    <!-- Контакты (пины) -->
+    <path
+        android:fillColor="#81D4FA"
+        android:pathData="M35,43h4v4h-4z M43,43h4v4h-4z M61,43h4v4h-4z M69,43h4v4h-4z" />
+    <!-- Линия диагностического импульса -->
+    <path
+        android:strokeColor="#00E676"
+        android:strokeWidth="3.4"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M35,60 L44,60 L49,49 L55,67 L60,55 L64,60 L73,60" />
+</vector>
