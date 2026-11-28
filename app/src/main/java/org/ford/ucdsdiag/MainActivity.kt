@@ -24,6 +24,11 @@ class MainActivity : Activity() {
 
     private lateinit var usbManager: UsbManager
     private lateinit var logView: TextView
+    private lateinit var btnScan: Button
+    private lateinit var btnProtocol: Button
+
+    @Volatile
+    private var isBusy = false
 
     private val usbReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -54,10 +59,16 @@ class MainActivity : Activity() {
             setPadding(32, 32, 32, 32)
         }
 
-        val btnScan = Button(this).apply {
+        btnScan = Button(this).apply {
             text = "Найти и подключить UCDS"
             textSize = 18f
-            setOnClickListener { scanUsb() }
+            setOnClickListener { scanUsb(runProtocolTest = false) }
+        }
+
+        btnProtocol = Button(this).apply {
+            text = "Тест протокола и CAN"
+            textSize = 18f
+            setOnClickListener { scanUsb(runProtocolTest = true) }
         }
 
         logView = TextView(this).apply {
@@ -68,6 +79,7 @@ class MainActivity : Activity() {
 
         val scroll = ScrollView(this).apply { addView(logView) }
         layout.addView(btnScan)
+        layout.addView(btnProtocol)
         layout.addView(scroll)
         setContentView(layout)
 
@@ -88,7 +100,13 @@ class MainActivity : Activity() {
         logView.append("$msg\n")
     }
 
-    private fun scanUsb() {
+    private fun setControlsEnabled(enabled: Boolean) {
+        btnScan.isEnabled = enabled
+        btnProtocol.isEnabled = enabled
+    }
+
+    private fun scanUsb(runProtocolTest: Boolean) {
+        if (isBusy) return
         logView.text = "--- Сканирование USB ---\n"
         val devices = usbManager.deviceList.values
         if (devices.isEmpty()) {
@@ -118,7 +136,11 @@ class MainActivity : Activity() {
             return
         }
 
-        inspectDevice(found)
+        if (runProtocolTest) {
+            runProtocol(found)
+        } else {
+            inspectDevice(found)
+        }
     }
 
     private fun inspectDevice(device: UsbDevice) {
@@ -139,5 +161,47 @@ class MainActivity : Activity() {
         }
         conn.close()
         log("Тест завершён успешно.")
+    }
+
+    private fun runProtocol(device: UsbDevice) {
+        val conn = usbManager.openDevice(device)
+        if (conn == null) {
+            log("Не удалось открыть USB-соединение.")
+            return
+        }
+
+        isBusy = true
+        setControlsEnabled(false)
+        log("Запускаю протокол UCDS...")
+
+        Thread {
+            try {
+                val ucds = UcdsProtocol(conn, device)
+                if (!ucds.open()) {
+                    runOnUiThread { log("Не удалось захватить USB-интерфейс.") }
+                    return@Thread
+                }
+
+                try {
+                    val ok = ucds.initAndEnterCanMode { msg ->
+                        runOnUiThread { log(msg) }
+                    }
+                    if (ok) {
+                        ucds.testPollModule749 { msg ->
+                            runOnUiThread { log(msg) }
+                        }
+                    }
+                } finally {
+                    ucds.close()
+                }
+            } finally {
+                conn.close()
+                runOnUiThread {
+                    isBusy = false
+                    setControlsEnabled(true)
+                    log("Обмен завершён.")
+                }
+            }
+        }.start()
     }
 }
