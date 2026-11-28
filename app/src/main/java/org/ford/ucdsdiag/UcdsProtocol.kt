@@ -4,6 +4,14 @@ import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbDeviceConnection
 import android.hardware.usb.UsbEndpoint
 import android.hardware.usb.UsbInterface
+import java.io.ByteArrayOutputStream
+
+data class ModuleDtcReport(
+    val moduleIdHex: String,
+    val rawFrames: List<String>,
+    val dtcCodes: List<String>,
+    val note: String? = null
+)
 
 class UcdsProtocol(
     private val connection: UsbDeviceConnection,
@@ -35,9 +43,6 @@ class UcdsProtocol(
         return false
     }
 
-    /**
-     * Отправка команды в канал управления 0x02/0x82 (5 пакетов: 4x59 + 1x28 байт)
-     */
     fun sendControlCommand(
         payload: ByteArray,
         autoChecksum: Boolean = true,
@@ -77,9 +82,6 @@ class UcdsProtocol(
         return if (received > 0) rxBuf.copyOf(received) else null
     }
 
-    /**
-     * Полная инициализация адаптера + активация сессии + вход в CAN-режим
-     */
     fun initAndEnterCanMode(onLog: (String) -> Unit): Boolean {
         val r1 = sendControlCommand(byteArrayOf(0x05, 0x0E))
         onLog("1. Ping (05 0E) -> ${r1?.toHex() ?: "ERR"}")
@@ -90,7 +92,6 @@ class UcdsProtocol(
         val r3 = sendControlCommand(byteArrayOf(0x05, 0x15))
         onLog("3. Serial (05 15) -> ${r3?.toHex() ?: "ERR"}")
 
-        // Блок активации из кадров 93–101 (264 байта с готовой контрольной суммой 0x5E)
         val activationHex =
             "050800050000176585f9c5a876850cb149a9a70468543db3569983baa2656e2f1d6869dafdde01060d309d7fef82222b33b78fa9b2820cdf6f71df" +
             "66042e533e384f783f6f6b4a1bec63b40429fd6a30b95198df7c9fdb990d8f17bbc1f0fba4987a6cf9ee2a06ece4338273b2a8b9cb76526ad51d4c" +
@@ -102,13 +103,12 @@ class UcdsProtocol(
         onLog("4. Activation -> ${r4?.toHex() ?: "ERR"} (ожидаем 20)")
         if (r4 == null || r4.firstOrNull() != 0x20.toByte()) return false
 
-        // Вход в CAN-режим и настройка шин (кадры 105–129)
         val canInitSeq = listOf(
-            "05195555010100000000000000", // Enter CAN mode
-            "050b00000807ff000000000000", // Reset HS-CAN filter
-            "050c00008807ff000000000000", // Reset MS-CAN filter
-            "05130000000001000400000000", // Bus config 1
-            "05130000000500030300000000"  // Bus config 2
+            "05195555010100000000000000",
+            "050b00000807ff000000000000",
+            "050c00008807ff000000000000",
+            "05130000000001000400000000",
+            "05130000000500030300000000"
         )
         for (cmd in canInitSeq) {
             sendCanRaw(cmd.hexToBytes())
@@ -119,29 +119,97 @@ class UcdsProtocol(
     }
 
     /**
-     * Тестовый опрос модуля 0x749 по MS-CAN (из кадров 1369–1390)
+     * Опрос модуля 0x749 по MS-CAN с разбором ISO-TP и кодов DTC
      */
-    fun testPollModule749(onLog: (String) -> Unit) {
-        onLog("--- Тест опроса 0x749 (MS-CAN) ---")
+    fun pollModule749Report(onLog: (String) -> Unit): ModuleDtcReport {
+        val rawFrames = mutableListOf<String>()
         sendCanRaw("050b00000807ff000000000000".hexToBytes())
         Thread.sleep(50)
-        sendCanRaw("050c07498807ff000000000000".hexToBytes()) // Фильтр на 0x749
+        sendCanRaw("050c07498807ff000000000000".hexToBytes())
         Thread.sleep(50)
-        sendCanRaw("05ca2662732fc456f970fbb020".hexToBytes()) // Запрос DTC
+        sendCanRaw("05ca2662732fc456f970fbb020".hexToBytes())
 
-        val firstFrame = waitForCanData(timeoutMs = 1500)
-        if (firstFrame == null) {
-            onLog("Ответ 0x749: нет данных (только 14 / таймаут)")
-            return
+        val first = waitForCanData(timeoutMs = 1500)
+        if (first == null) {
+            return ModuleDtcReport("0x749", rawFrames, emptyList(), "Нет ответа от модуля")
         }
-        onLog("RX #1: ${firstFrame.toHex()}")
+        rawFrames.add(first.toHex())
+        onLog("RX #1: ${first.toHex()}")
 
-        // Если пришёл многокадровый ответ ISO-TP (байт 5 = 0x10), шлём Flow Control
-        if (firstFrame.size >= 6 && firstFrame[5] == 0x10.toByte()) {
+        // В пакете 22 0A [ID_HI] [ID_LO] [DLC] [CAN_0..CAN_7]: полезная нагрузка CAN начинается с индекса 5
+        if (first.size < 13) {
+            return ModuleDtcReport("0x749", rawFrames, emptyList(), "Короткий кадр")
+        }
+
+        val canPayload = ByteArrayOutputStream()
+        val pci = first[5].toInt() and 0xFF
+
+        if ((pci and 0xF0) == 0x10) {
+            // First Frame ISO-TP: длина в байтах = ((pci & 0x0F) << 8) | first[6]
+            val totalLen = ((pci and 0x0F) shl 8) or (first[6].toInt() and 0xFF)
+            // В первом кадре данные начинаются с first[7]
+            for (i in 7 until 13) {
+                canPayload.write(first[i].toInt() and 0xFF)
+            }
+
+            // Отправляем Flow Control (адаптерный пакет из лога)
             sendCanRaw("056a00a7e017e299537ac15bb0".hexToBytes())
-            val nextFrame = waitForCanData(timeoutMs = 1000)
-            onLog("RX #2: ${nextFrame?.toHex() ?: "нет данных"}")
+
+            val deadline = System.currentTimeMillis() + 1200
+            while (canPayload.size() < totalLen && System.currentTimeMillis() < deadline) {
+                val cf = waitForCanData(timeoutMs = 300) ?: break
+                rawFrames.add(cf.toHex())
+                onLog("RX CF: ${cf.toHex()}")
+                if (cf.size >= 13) {
+                    for (i in 6 until 13) {
+                        if (canPayload.size() < totalLen) {
+                            canPayload.write(cf[i].toInt() and 0xFF)
+                        }
+                    }
+                }
+            }
+        } else {
+            // Single Frame ISO-TP
+            val sfLen = pci and 0x0F
+            for (i in 6 until minOf(13, 6 + sfLen)) {
+                canPayload.write(first[i].toInt() and 0xFF)
+            }
         }
+
+        val payloadBytes = canPayload.toByteArray()
+        onLog("ISO-TP payload: ${payloadBytes.toHex()}")
+
+        val dtcs = parseService18Dtc(payloadBytes)
+        return ModuleDtcReport("0x749", rawFrames, dtcs)
+    }
+
+    /**
+     * Разбор ответа службы 0x18 -> 0x58 [count] [dtc1_hi, dtc1_lo, ...]
+     */
+    fun parseService18Dtc(payload: ByteArray): List<String> {
+        if (payload.size < 2 || payload[0] != 0x58.toByte()) return emptyList()
+        val count = payload[1].toInt() and 0xFF
+        val codes = mutableListOf<String>()
+        var idx = 2
+        var parsed = 0
+        while (idx + 1 < payload.size && parsed < count) {
+            val b1 = payload[idx].toInt() and 0xFF
+            val b2 = payload[idx + 1].toInt() and 0xFF
+            codes.add(decodeTwoByteDtc(b1, b2))
+            idx += 2
+            parsed++
+        }
+        return codes
+    }
+
+    fun decodeTwoByteDtc(b1: Int, b2: Int): String {
+        val letters = charArrayOf('P', 'C', 'B', 'U')
+        val letter = letters[(b1 ushr 6) and 0x03]
+        val d2 = (b1 ushr 4) and 0x03
+        val d3 = b1 and 0x0F
+        val d4 = (b2 ushr 4) and 0x0F
+        val d5 = b2 and 0x0F
+        return "$letter$d2${d3.toString(16).uppercase()}${d4.toString(16).uppercase()}${d5.toString(16).uppercase()}"
     }
 
     fun sendCanRaw(data13: ByteArray, timeoutMs: Int = 500): Boolean {
@@ -156,7 +224,6 @@ class UcdsProtocol(
         return if (len > 0) buf.copyOf(len) else null
     }
 
-    /** Ждём реальный CAN-пакет (пропуская пустые ответы 0x14) */
     private fun waitForCanData(timeoutMs: Int): ByteArray? {
         val end = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < end) {

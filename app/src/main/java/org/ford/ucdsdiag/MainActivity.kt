@@ -187,8 +187,15 @@ class MainActivity : Activity() {
                         runOnUiThread { log(msg) }
                     }
                     if (ok) {
-                        ucds.testPollModule749 { msg ->
+                        val report = ucds.pollModule749Report { msg ->
                             runOnUiThread { log(msg) }
+                        }
+                        runOnUiThread {
+                            if (report.dtcCodes.isNotEmpty()) {
+                                log("DTC (${report.moduleIdHex}): ${report.dtcCodes.joinToString(", ")}")
+                            } else {
+                                log("DTC (${report.moduleIdHex}): коды не найдены (${report.note ?: "пусто"})")
+                            }
                         }
                     }
                 } finally {
