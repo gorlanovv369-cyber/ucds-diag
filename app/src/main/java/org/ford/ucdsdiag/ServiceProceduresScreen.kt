@@ -5,7 +5,6 @@ import android.app.AlertDialog
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
-import android.hardware.usb.UsbManager
 import android.view.Gravity
 import android.view.View
 import android.widget.Button
@@ -18,7 +17,7 @@ import java.util.Locale
 
 class ServiceProceduresScreen(
     private val activity: Activity,
-    private val usbManager: UsbManager,
+    private val openElm327: () -> Pair<Elm327Base?, String?>,
     private val getProfile: () -> VehicleProfile,
     private val isDemoMode: () -> Boolean,
     private val onBack: () -> Unit,
@@ -290,46 +289,27 @@ class ServiceProceduresScreen(
                     }
                     activity.runOnUiThread { appendLog("[DEMO] Процедура выполнена успешно.") }
                 } else {
-                    val adapter = UsbAdapterDetector.findBestAdapter(usbManager.deviceList.values)
-                    if (adapter == null) {
-                        activity.runOnUiThread { appendLog("[USB] Адаптер не найден. Подключи ELM327 или UCDS через OTG.") }
-                        return@Thread
-                    }
-                    if (adapter.kind != DetectedAdapterKind.ELM327_USB) {
-                        activity.runOnUiThread {
-                            appendLog("[UCDS] Обнаружен адаптер UCDS. Произвольные сервисные UDS-команды заработают через UCDS после переноса кодировщика 05 CA (через ELM327 USB уже работают).")
-                        }
-                        return@Thread
-                    }
-                    if (!usbManager.hasPermission(adapter.device)) {
-                        activity.runOnUiThread { appendLog("[USB] Нет разрешения. Нажми «Тест USB» в главном меню.") }
-                        return@Thread
-                    }
-                    val conn = usbManager.openDevice(adapter.device)
-                    if (conn == null) {
-                        activity.runOnUiThread { appendLog("[USB] Не удалось открыть соединение с ELM327.") }
+                    val (elm, err) = openElm327()
+                    if (elm == null) {
+                        activity.runOnUiThread { appendLog("[Связь] ${err ?: "Подключи ELM327 (USB или Bluetooth)."}") }
                         return@Thread
                     }
                     try {
-                        val elm = Elm327UsbTransport(conn, adapter.device)
+                        activity.runOnUiThread { appendLog("Подключаюсь к ${elm.adapterLabel}...") }
                         if (!elm.open()) {
-                            activity.runOnUiThread { appendLog("[USB] Не удалось захватить интерфейс ELM327.") }
+                            activity.runOnUiThread { appendLog("Не удалось открыть ${elm.adapterLabel}.") }
                             return@Thread
                         }
-                        try {
-                            if (elm.initAdapter { msg -> activity.runOnUiThread { appendLog(msg) } }) {
-                                val ok = elm.runServiceProcedure(proc) { msg ->
-                                    activity.runOnUiThread { appendLog(msg) }
-                                }
-                                activity.runOnUiThread {
-                                    appendLog(if (ok) "Процедура завершена." else "Блок не подтвердил выполнение процедуры.")
-                                }
+                        if (elm.initAdapter { msg -> activity.runOnUiThread { appendLog(msg) } }) {
+                            val ok = elm.runServiceProcedure(proc) { msg ->
+                                activity.runOnUiThread { appendLog(msg) }
                             }
-                        } finally {
-                            elm.close()
+                            activity.runOnUiThread {
+                                appendLog(if (ok) "Процедура завершена." else "Блок не подтвердил выполнение процедуры.")
+                            }
                         }
                     } finally {
-                        conn.close()
+                        elm.close()
                     }
                 }
             } catch (e: Exception) {

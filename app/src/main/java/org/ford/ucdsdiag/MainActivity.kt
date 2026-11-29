@@ -1,5 +1,6 @@
 package org.ford.ucdsdiag
 
+import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
 import android.app.PendingIntent
@@ -9,6 +10,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageInstaller
+import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
@@ -48,6 +50,7 @@ class MainActivity : Activity() {
         private const val ACTION_INSTALL_COMPLETE = "org.ford.ucdsdiag.INSTALL_COMPLETE"
         private const val REQ_PICK_FIRMWARE = 4001
         private const val REQ_PICK_CONFIG = 4002
+        private const val REQ_BT_PERMISSION = 4003
         private const val MAX_FIRMWARE_BYTES = 32 * 1024 * 1024
 
         private const val PREFS_NAME = "ucds_diag_prefs"
@@ -55,6 +58,8 @@ class MainActivity : Activity() {
         private const val KEY_LAST_ETAG = "last_apk_etag"
         private const val KEY_DEMO_MODE = "demo_mode_enabled"
         private const val KEY_VEHICLE_PROFILE = "selected_vehicle_profile_id"
+        private const val KEY_BT_MAC = "selected_bt_mac"
+        private const val KEY_BT_NAME = "selected_bt_name"
         private const val GITHUB_APK_DIRECT_URL =
             "https://github.com/gorlanovv369-cyber/ucds-diag/releases/latest/download/app-debug.apk"
     }
@@ -74,6 +79,7 @@ class MainActivity : Activity() {
     private lateinit var tvModeBadge: TextView
     private lateinit var logScroll: ScrollView
     private lateinit var logView: TextView
+    private lateinit var btnAdapterLink: Button
     private lateinit var btnVehicleProfile: Button
     private lateinit var btnTargetModule: Button
     private lateinit var btnScan: Button
@@ -115,6 +121,8 @@ class MainActivity : Activity() {
     private lateinit var flashLogView: TextView
 
     private var currentProfile: VehicleProfile = VehicleProfiles.focus2
+    private var selectedBtMac: String? = null
+    private var selectedBtName: String? = null
     private var selectedModuleIndex = 0
     private var loadedFirmware: ParsedFirmwareFile? = null
 
@@ -165,6 +173,8 @@ class MainActivity : Activity() {
         val autoUpdateEnabled = prefs.getBoolean(KEY_AUTO_UPDATE, false)
         val demoModeEnabled = prefs.getBoolean(KEY_DEMO_MODE, true)
         currentProfile = VehicleProfiles.byId(prefs.getString(KEY_VEHICLE_PROFILE, VehicleProfiles.focus2.id))
+        selectedBtMac = prefs.getString(KEY_BT_MAC, null)
+        selectedBtName = prefs.getString(KEY_BT_NAME, null)
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -178,7 +188,7 @@ class MainActivity : Activity() {
         mainContainer = buildMainScreen(prefs, autoUpdateEnabled, demoModeEnabled)
         liveDataScreen = LiveDataScreen(
             activity = this,
-            usbManager = usbManager,
+            openElm327 = { openElm327Transport() },
             getProfile = { currentProfile },
             isDemoMode = { swDemoMode.isChecked },
             onBack = { closeLiveDataScreen() },
@@ -201,7 +211,7 @@ class MainActivity : Activity() {
         configContainer = configScreen.rootView.apply { visibility = View.GONE }
         serviceScreen = ServiceProceduresScreen(
             activity = this,
-            usbManager = usbManager,
+            openElm327 = { openElm327Transport() },
             getProfile = { currentProfile },
             isDemoMode = { swDemoMode.isChecked },
             onBack = { closeServiceScreen() },
@@ -289,13 +299,132 @@ class MainActivity : Activity() {
 
     private fun updateModeBadge() {
         val isDemo = swDemoMode.isChecked
-        tvModeBadge.text = if (isDemo) "DEMO" else "USB OTG"
-        tvModeBadge.setTextColor(Color.parseColor(if (isDemo) "#00E676" else "#4FC3F7"))
+        val isBt = !isDemo && !selectedBtMac.isNullOrBlank()
+        tvModeBadge.text = when {
+            isDemo -> "DEMO"
+            isBt -> "BT ELM"
+            else -> "USB OTG"
+        }
+        tvModeBadge.setTextColor(Color.parseColor(when {
+            isDemo -> "#00E676"
+            isBt -> "#CE93D8"
+            else -> "#4FC3F7"
+        }))
         tvModeBadge.background = roundedBg(
-            if (isDemo) "#102A1C" else "#0D2538",
+            when {
+                isDemo -> "#102A1C"
+                isBt -> "#261433"
+                else -> "#0D2538"
+            },
             14f,
-            if (isDemo) "#00C853" else "#0288D1"
+            when {
+                isDemo -> "#00C853"
+                isBt -> "#AB47BC"
+                else -> "#0288D1"
+            }
         )
+    }
+
+    private fun updateAdapterLinkUi() {
+        val mac = selectedBtMac
+        val name = selectedBtName
+        if (mac.isNullOrBlank()) {
+            btnAdapterLink.text = "Связь: USB OTG (UCDS / ELM327) ▼"
+            btnAdapterLink.setTextColor(Color.parseColor("#81D4FA"))
+        } else {
+            btnAdapterLink.text = "Связь: Bluetooth ELM — ${name ?: mac} ▼"
+            btnAdapterLink.setTextColor(Color.parseColor("#E1BEE7"))
+        }
+        updateModeBadge()
+    }
+
+    private fun showAdapterLinkDialog(prefs: android.content.SharedPreferences) {
+        if (isBusy) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !BluetoothElmHelper.hasConnectPermission(this)) {
+            requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_CONNECT), REQ_BT_PERMISSION)
+            return
+        }
+        val paired = BluetoothElmHelper.getPairedDevices(this)
+        val labels = mutableListOf("USB OTG (UCDS / ELM327 USB)")
+        val macs = mutableListOf<String?>(null)
+        val names = mutableListOf<String?>(null)
+
+        for (dev in paired) {
+            labels.add("BT: ${dev.name} (${dev.mac})")
+            macs.add(dev.mac)
+            names.add(dev.name)
+        }
+
+        val currentIdx = if (selectedBtMac.isNullOrBlank()) {
+            0
+        } else {
+            macs.indexOfFirst { it.equals(selectedBtMac, ignoreCase = true) }.coerceAtLeast(0)
+        }
+
+        val hintTitle = if (paired.isEmpty()) {
+            "Связь (для BT сначала спарь ELM в настройках)"
+        } else {
+            "Выбор адаптера (USB или Bluetooth ELM327)"
+        }
+
+        AlertDialog.Builder(this)
+            .setTitle(hintTitle)
+            .setSingleChoiceItems(labels.toTypedArray(), currentIdx) { dialog, which ->
+                selectedBtMac = macs[which]
+                selectedBtName = names[which]
+                prefs.edit()
+                    .putString(KEY_BT_MAC, selectedBtMac)
+                    .putString(KEY_BT_NAME, selectedBtName)
+                    .apply()
+                updateAdapterLinkUi()
+                log("Канал связи: ${labels[which]}")
+                dialog.dismiss()
+            }
+            .setNegativeButton("Отмена", null)
+            .show()
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_BT_PERMISSION) {
+            if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                showAdapterLinkDialog(prefs)
+            } else {
+                log("Разрешение Bluetooth отклонено. Доступен режим USB OTG.")
+            }
+        }
+    }
+
+    private fun openElm327Transport(): Pair<Elm327Base?, String?> {
+        val btMac = selectedBtMac
+        if (!btMac.isNullOrBlank()) {
+            if (!BluetoothElmHelper.hasConnectPermission(this)) {
+                return null to "Нет разрешения Bluetooth. Нажми «Связь» в главном меню."
+            }
+            if (!BluetoothElmHelper.isBluetoothEnabled(this)) {
+                return null to "Bluetooth выключен на телефоне."
+            }
+            val btDev = BluetoothElmHelper.findDeviceByMac(this, btMac)
+                ?: return null to "Bluetooth-адаптер $btMac не найден среди сопряжённых."
+            return Elm327BluetoothTransport(btDev, selectedBtName ?: btMac) to null
+        }
+
+        val adapter = UsbAdapterDetector.findBestAdapter(usbManager.deviceList.values)
+            ?: return null to "Адаптер не найден. Подключи ELM327 по USB OTG или выбери Bluetooth."
+        if (adapter.kind != DetectedAdapterKind.ELM327_USB) {
+            return null to "Подключён UCDS: для этой функции нужен ELM327 (USB / BT) или кодировщик 05 CA."
+        }
+        if (!usbManager.hasPermission(adapter.device)) {
+            return null to "Нет разрешения USB. Нажми «Тест связи» в главном меню."
+        }
+        val conn = usbManager.openDevice(adapter.device)
+            ?: return null to "Не удалось открыть USB-соединение с ELM327."
+        return Elm327UsbTransport(conn, adapter.device, ownsConnection = true) to null
     }
 
     private fun getSelectedTargets(): List<CanModuleTarget> {
@@ -454,6 +583,16 @@ class MainActivity : Activity() {
         switchesCard.addView(swDemoMode)
         switchesCard.addView(swAutoUpdate)
 
+        btnAdapterLink = Button(this).apply {
+            textSize = 13f
+            isAllCaps = false
+            setTypeface(null, Typeface.BOLD)
+            background = roundedBg("#1E1B2E", 16f, "#4A3A6A")
+            setPadding(16, 13, 16, 13)
+            setOnClickListener { showAdapterLinkDialog(prefs) }
+        }
+        updateAdapterLinkUi()
+
         btnVehicleProfile = Button(this).apply {
             textSize = 13.5f
             isAllCaps = false
@@ -508,7 +647,7 @@ class MainActivity : Activity() {
             openServiceScreen()
         }
 
-        btnScan = styledButton("Тест USB", "#37474F", 13f) {
+        btnScan = styledButton("Тест связи", "#37474F", 13f) {
             if (swDemoMode.isChecked) runDemoInspect() else scanUsb(runProtocolTest = false)
         }
 
@@ -583,6 +722,11 @@ class MainActivity : Activity() {
 
         layout.addView(headerRow)
         layout.addView(switchesCard, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { setMargins(0, 0, 0, 8) })
+
+        layout.addView(btnAdapterLink, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
         ).apply { setMargins(0, 0, 0, 8) })
@@ -1390,14 +1534,15 @@ class MainActivity : Activity() {
 
         val isCtrl = swHexCtrl.isChecked
         val isDemo = swDemoMode.isChecked
-        val detected = if (isDemo) null else UsbAdapterDetector.findBestAdapter(usbManager.deviceList.values)
+        val btActive = !isDemo && !selectedBtMac.isNullOrBlank()
+        val detected = if (isDemo || btActive) null else UsbAdapterDetector.findBestAdapter(usbManager.deviceList.values)
 
-        if (!isDemo && detected == null) {
-            hexLog("Ошибка USB: адаптер UCDS или ELM327 не найден.")
+        if (!isDemo && !btActive && detected == null) {
+            hexLog("Ошибка: адаптер UCDS или ELM327 не найден.")
             return
         }
 
-        val useElm = !isDemo && detected?.kind == DetectedAdapterKind.ELM327_USB
+        val useElm = !isDemo && (btActive || detected?.kind == DetectedAdapterKind.ELM327_USB)
         val cleanHex = raw.replace(Regex("[^0-9a-fA-F]"), "")
         if (!useElm && (cleanHex.isEmpty() || cleanHex.length % 2 != 0)) {
             if (isDemo && raw.uppercase(Locale.US).startsWith("AT")) {
@@ -1426,34 +1571,38 @@ class MainActivity : Activity() {
                     val rx = UcdsEmulator.sendDemoHex(cleanHex, isCtrl)
                     runOnUiThread { hexLog("RX [$channelName] <- $rx") }
                 } else {
-                    val adapter = detected!!
-                    if (!usbManager.hasPermission(adapter.device)) {
-                        runOnUiThread { hexLog("Ошибка USB: нет разрешения. Нажми «Тест USB» в главном меню.") }
-                        return@Thread
-                    }
-                    val conn = usbManager.openDevice(adapter.device)
-                    if (conn == null) {
-                        runOnUiThread { hexLog("Ошибка USB: не удалось открыть соединение.") }
-                        return@Thread
-                    }
-                    try {
-                        if (useElm) {
-                            val elm = Elm327UsbTransport(conn, adapter.device)
+                    if (useElm) {
+                        val (elm, err) = openElm327Transport()
+                        if (elm == null) {
+                            runOnUiThread { hexLog("Ошибка: ${err ?: "нет связи с ELM327"}") }
+                            return@Thread
+                        }
+                        try {
                             if (!elm.open()) {
-                                runOnUiThread { hexLog("Ошибка USB: не удалось открыть ELM327.") }
+                                runOnUiThread { hexLog("Ошибка: не удалось открыть ${elm.adapterLabel}.") }
                                 return@Thread
                             }
-                            try {
-                                if (elm.initAdapter { }) {
-                                    val resp = elm.sendCommand(raw, 2000)
-                                    runOnUiThread { hexLog("RX [ELM327] <- ${resp.ifEmpty { "Нет ответа" }}") }
-                                } else {
-                                    runOnUiThread { hexLog("RX [ELM327] <- Не удалось инициализировать ELM327") }
-                                }
-                            } finally {
-                                elm.close()
+                            if (elm.initAdapter { }) {
+                                val resp = elm.sendCommand(raw, 2000)
+                                runOnUiThread { hexLog("RX [ELM327] <- ${resp.ifEmpty { "Нет ответа" }}") }
+                            } else {
+                                runOnUiThread { hexLog("RX [ELM327] <- Не удалось инициализировать ELM327") }
                             }
-                        } else {
+                        } finally {
+                            elm.close()
+                        }
+                    } else {
+                        val adapter = detected!!
+                        if (!usbManager.hasPermission(adapter.device)) {
+                            runOnUiThread { hexLog("Ошибка USB: нет разрешения. Нажми «Тест связи» в главном меню.") }
+                            return@Thread
+                        }
+                        val conn = usbManager.openDevice(adapter.device)
+                        if (conn == null) {
+                            runOnUiThread { hexLog("Ошибка USB: не удалось открыть соединение.") }
+                            return@Thread
+                        }
+                        try {
                             val bytes = cleanHex.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
                             val ucds = UcdsProtocol(conn, adapter.device)
                             if (!ucds.open()) {
@@ -1493,9 +1642,9 @@ class MainActivity : Activity() {
                             } finally {
                                 ucds.close()
                             }
+                        } finally {
+                            conn.close()
                         }
-                    } finally {
-                        conn.close()
                     }
                 }
             } catch (e: Exception) {
@@ -1559,22 +1708,9 @@ class MainActivity : Activity() {
     }
 
     private fun runUsbClearDtc(targets: List<CanModuleTarget>) {
-        val adapter = UsbAdapterDetector.findBestAdapter(usbManager.deviceList.values)
-        if (adapter == null) {
-            logView.text = "--- Сброс DTC (USB) ---\nАдаптер UCDS или ELM327 не найден. Проверь OTG-кабель.\n"
-            return
-        }
-        if (adapter.kind != DetectedAdapterKind.ELM327_USB) {
-            logView.text = "--- Сброс DTC (UCDS) ---\nПодключён UCDS: для сброса 0x14 через UCDS нужен кодировщик 05 CA (через ELM327 USB сброс уже работает).\n"
-            return
-        }
-        if (!usbManager.hasPermission(adapter.device)) {
-            logView.text = "--- Сброс DTC (ELM327) ---\nНет разрешения USB. Нажми «Тест USB» в главном меню.\n"
-            return
-        }
-        val conn = usbManager.openDevice(adapter.device)
-        if (conn == null) {
-            logView.text = "Не удалось открыть USB-соединение с ELM327.\n"
+        val (elm, err) = openElm327Transport()
+        if (elm == null) {
+            logView.text = "--- Сброс DTC ---\n${err ?: "Адаптер ELM327 не найден."}\n"
             return
         }
 
@@ -1585,22 +1721,18 @@ class MainActivity : Activity() {
 
         Thread {
             try {
-                val elm = Elm327UsbTransport(conn, adapter.device)
+                runOnUiThread { log("Подключаюсь к ${elm.adapterLabel}...") }
                 if (!elm.open()) {
-                    runOnUiThread { log("Не удалось захватить интерфейс ELM327.") }
+                    runOnUiThread { log("Не удалось открыть ${elm.adapterLabel}.") }
                     return@Thread
                 }
-                try {
-                    if (elm.initAdapter { msg -> runOnUiThread { log(msg) } }) {
-                        elm.clearDtcs(profile, targets) { msg -> runOnUiThread { log(msg) } }
-                    }
-                } finally {
-                    elm.close()
+                if (elm.initAdapter { msg -> runOnUiThread { log(msg) } }) {
+                    elm.clearDtcs(profile, targets) { msg -> runOnUiThread { log(msg) } }
                 }
             } catch (e: Exception) {
                 runOnUiThread { log("Ошибка сброса DTC: ${e.message}") }
             } finally {
-                conn.close()
+                elm.close()
                 runOnUiThread {
                     isBusy = false
                     setControlsEnabled(true)
@@ -1657,6 +1789,7 @@ class MainActivity : Activity() {
     }
 
     private fun setControlsEnabled(enabled: Boolean) {
+        btnAdapterLink.isEnabled = enabled
         btnVehicleProfile.isEnabled = enabled
         btnTargetModule.isEnabled = enabled
         btnScan.isEnabled = enabled
@@ -1804,8 +1937,57 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun runBluetoothSession(runFullScan: Boolean) {
+        val (elm, err) = openElm327Transport()
+        if (elm == null) {
+            logView.text = "--- Bluetooth ELM327 ---\n${err ?: "Адаптер не выбран."}\n"
+            return
+        }
+
+        val profile = currentProfile
+        val targets = getSelectedTargets()
+        isBusy = true
+        setControlsEnabled(false)
+        logView.text = "--- ${elm.adapterLabel} ---\nПодключаюсь по Bluetooth SPP...\n"
+
+        Thread {
+            try {
+                if (!elm.open()) {
+                    runOnUiThread { log("Не удалось подключиться к ${elm.adapterLabel}. Проверь питание адаптера.") }
+                    return@Thread
+                }
+                val ok = elm.initAdapter { msg -> runOnUiThread { log(msg) } }
+                if (ok) {
+                    if (runFullScan) {
+                        elm.readVin()?.let { vin -> runOnUiThread { log("VIN: $vin") } }
+                        val reports = elm.scanModules(profile, targets) { msg ->
+                            runOnUiThread { log(msg) }
+                        }
+                        runOnUiThread { printDtcSummary(reports) }
+                    } else {
+                        val volt = elm.sendCommand("ATRV", 1000)
+                        runOnUiThread { log("Тест Bluetooth ELM327 пройден! Напряжение: $volt") }
+                    }
+                }
+            } catch (e: Exception) {
+                runOnUiThread { log("Ошибка Bluetooth: ${e.message}") }
+            } finally {
+                elm.close()
+                runOnUiThread {
+                    isBusy = false
+                    setControlsEnabled(true)
+                    log("Обмен завершён.")
+                }
+            }
+        }.start()
+    }
+
     private fun scanUsb(runProtocolTest: Boolean) {
         if (isBusy) return
+        if (!selectedBtMac.isNullOrBlank()) {
+            runBluetoothSession(runProtocolTest)
+            return
+        }
         logView.text = "--- Сканирование USB ---\n"
         val devices = usbManager.deviceList.values
         if (devices.isEmpty()) {

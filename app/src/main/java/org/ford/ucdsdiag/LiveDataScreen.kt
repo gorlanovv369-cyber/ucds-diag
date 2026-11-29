@@ -6,7 +6,6 @@ import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
-import android.hardware.usb.UsbManager
 import android.os.Build
 import android.view.Gravity
 import android.view.View
@@ -22,7 +21,7 @@ import java.util.Locale
 
 class LiveDataScreen(
     private val activity: Activity,
-    private val usbManager: UsbManager,
+    private val openElm327: () -> Pair<Elm327Base?, String?>,
     private val getProfile: () -> VehicleProfile,
     private val isDemoMode: () -> Boolean,
     private val onBack: () -> Unit,
@@ -378,43 +377,29 @@ class LiveDataScreen(
             return
         }
 
-        val adapter = UsbAdapterDetector.findBestAdapter(usbManager.deviceList.values)
-        if (adapter == null) {
-            tvStatus.text = "USB: адаптер не найден. Подключи ELM327 через OTG."
-            return
-        }
-        if (adapter.kind != DetectedAdapterKind.ELM327_USB) {
-            tvStatus.text = "UCDS: для Live Data нужен кодировщик 05 CA (подключи ELM327 USB)"
-            return
-        }
-        if (!usbManager.hasPermission(adapter.device)) {
-            tvStatus.text = "Нет разрешения USB. Нажми «Тест USB» в главном меню."
-            return
-        }
-        val conn = usbManager.openDevice(adapter.device)
-        if (conn == null) {
-            tvStatus.text = "Ошибка: не удалось открыть ELM327 USB."
+        val (elm, err) = openElm327()
+        if (elm == null) {
+            tvStatus.text = err ?: "Адаптер ELM327 не найден."
             return
         }
 
         isPolling = true
         btnToggle.text = "Стоп"
         btnToggle.background = roundedBg("#C62828", 18f)
-        tvStatus.text = "ELM327 (${adapter.chipName}) | Инициализация..."
+        tvStatus.text = "${elm.adapterLabel} | Подключение..."
 
         Thread {
-            val elm = Elm327UsbTransport(conn, adapter.device)
             try {
                 if (!elm.open() || !elm.initAdapter { }) {
                     activity.runOnUiThread {
-                        tvInfo.text = "ELM327 не ответил (проверь зажигание и OTG-кабель)."
+                        tvInfo.text = "${elm.adapterLabel} не ответил (проверь питание и зажигание)."
                         stop()
                     }
                     return@Thread
                 }
                 elm.prepareLiveData()
                 activity.runOnUiThread {
-                    tvStatus.text = "ELM327 (${adapter.chipName}) | Живые данные OBD-II"
+                    tvStatus.text = "${elm.adapterLabel} | Живые данные OBD-II"
                 }
                 while (isPolling) {
                     val snap = elm.readLiveData(extended = swExtended.isChecked)
@@ -432,7 +417,6 @@ class LiveDataScreen(
                 }
             } finally {
                 elm.close()
-                conn.close()
             }
         }.start()
     }
@@ -454,27 +438,17 @@ class LiveDataScreen(
                     Thread.sleep(250)
                     UcdsEmulator.readDemoFreezeFrame(getProfile())
                 } else {
-                    val adapter = UsbAdapterDetector.findBestAdapter(usbManager.deviceList.values)
-                    if (adapter == null || adapter.kind != DetectedAdapterKind.ELM327_USB) {
-                        throw IllegalStateException("Для чтения стоп-кадра Mode 02 подключи ELM327 USB.")
+                    val (elm, err) = openElm327()
+                    if (elm == null) {
+                        throw IllegalStateException(err ?: "Подключи ELM327 (USB или Bluetooth).")
                     }
-                    if (!usbManager.hasPermission(adapter.device)) {
-                        throw IllegalStateException("Нет разрешения USB. Нажми «Тест USB» в главном меню.")
-                    }
-                    val conn = usbManager.openDevice(adapter.device)
-                        ?: throw IllegalStateException("Не удалось открыть USB-соединение с ELM327.")
                     try {
-                        val elm = Elm327UsbTransport(conn, adapter.device)
                         if (!elm.open() || !elm.initAdapter { }) {
-                            throw IllegalStateException("ELM327 не ответил при инициализации.")
+                            throw IllegalStateException("${elm.adapterLabel} не ответил при инициализации.")
                         }
-                        try {
-                            elm.readFreezeFrame()
-                        } finally {
-                            elm.close()
-                        }
+                        elm.readFreezeFrame()
                     } finally {
-                        conn.close()
+                        elm.close()
                     }
                 }
 

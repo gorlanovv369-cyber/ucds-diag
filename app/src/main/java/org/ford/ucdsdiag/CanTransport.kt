@@ -14,6 +14,19 @@ data class DetectedUsbAdapter(
     val chipName: String
 )
 
+data class SelectedBluetoothAdapter(
+    val name: String,
+    val address: String
+)
+
+interface Elm327Link {
+    val adapterName: String
+    fun open(): Boolean
+    fun setupPhysical(onLog: (String) -> Unit): Boolean
+    fun sendCommand(command: String, timeoutMs: Int = 1800): String
+    fun close()
+}
+
 object UsbAdapterDetector {
     const val UCDS_VID = 0x0483
     const val UCDS_PID = 0x1234
