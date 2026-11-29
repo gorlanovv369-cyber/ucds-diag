@@ -61,6 +61,7 @@ class MainActivity : Activity() {
 
     private lateinit var usbManager: UsbManager
     private lateinit var mainContainer: LinearLayout
+    private lateinit var liveDataScreen: LiveDataScreen
     private lateinit var liveContainer: LinearLayout
     private lateinit var hexContainer: LinearLayout
     private lateinit var lookupContainer: LinearLayout
@@ -86,13 +87,7 @@ class MainActivity : Activity() {
     private lateinit var swAutoUpdate: Switch
     private lateinit var swDemoMode: Switch
 
-    // Элементы экрана Live Data
-    private lateinit var tvLiveStatus: TextView
-    private lateinit var tvRpmVal: TextView
-    private lateinit var tvTempVal: TextView
-    private lateinit var tvVoltVal: TextView
-    private lateinit var tvSpeedVal: TextView
-    private lateinit var btnLiveToggle: Button
+
 
     // Элементы экрана HEX-консоли
     private lateinit var tvHexStatus: TextView
@@ -123,8 +118,7 @@ class MainActivity : Activity() {
     @Volatile
     private var isBusy = false
 
-    @Volatile
-    private var isLivePolling = false
+
 
     private val usbReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -179,7 +173,15 @@ class MainActivity : Activity() {
         }
 
         mainContainer = buildMainScreen(prefs, autoUpdateEnabled, demoModeEnabled)
-        liveContainer = buildLiveDataScreen().apply { visibility = View.GONE }
+        liveDataScreen = LiveDataScreen(
+            activity = this,
+            usbManager = usbManager,
+            getProfile = { currentProfile },
+            isDemoMode = { swDemoMode.isChecked },
+            onBack = { closeLiveDataScreen() },
+            onSaveToDownloads = { name, content -> saveTextToDownloads(name, content) }
+        )
+        liveContainer = liveDataScreen.rootView.apply { visibility = View.GONE }
         hexContainer = buildHexConsoleScreen().apply { visibility = View.GONE }
         lookupContainer = buildDtcLookupScreen().apply { visibility = View.GONE }
         flashContainer = buildFlashScreen().apply { visibility = View.GONE }
@@ -1289,7 +1291,8 @@ class MainActivity : Activity() {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val values = ContentValues().apply {
                     put(MediaStore.Downloads.DISPLAY_NAME, fileName)
-                    put(MediaStore.Downloads.MIME_TYPE, "text/plain")
+                    val mime = if (fileName.endsWith(".csv", ignoreCase = true)) "text/csv" else "text/plain"
+                    put(MediaStore.Downloads.MIME_TYPE, mime)
                     put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
                 }
                 val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
@@ -1590,209 +1593,20 @@ class MainActivity : Activity() {
 
     // ==================== ЖИВЫЕ ДАТЧИКИ (LIVE DATA) ====================
 
-    private fun buildLiveDataScreen(): LinearLayout {
-        val layout = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(24, 24, 24, 24)
-            setBackgroundColor(Color.parseColor("#121212"))
-        }
-
-        val btnBack = styledButton("← Назад в меню", "#37474F", 15f) {
-            closeLiveDataScreen()
-        }
-
-        tvLiveStatus = TextView(this).apply {
-            text = "Режим: ДЕМО | Нажми «Старт»"
-            textSize = 15f
-            setTextColor(Color.parseColor("#B0BEC5"))
-            setPadding(4, 18, 0, 20)
-        }
-
-        val (cardRpm, valRpm) = createSensorCard("Обороты двигателя", "0 RPM", "#4FC3F7")
-        val (cardTemp, valTemp) = createSensorCard("Температура ОЖ", "-- °C", "#FF8A65")
-        val (cardVolt, valVolt) = createSensorCard("Напряжение АКБ", "-- V", "#81C784")
-        val (cardSpeed, valSpeed) = createSensorCard("Скорость", "0 км/ч", "#FFD54F")
-
-        tvRpmVal = valRpm
-        tvTempVal = valTemp
-        tvVoltVal = valVolt
-        tvSpeedVal = valSpeed
-
-        val row1 = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            addView(cardRpm, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                setMargins(0, 0, 10, 16)
-            })
-            addView(cardTemp, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                setMargins(10, 0, 0, 16)
-            })
-        }
-
-        val row2 = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            addView(cardVolt, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                setMargins(0, 0, 10, 24)
-            })
-            addView(cardSpeed, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                setMargins(10, 0, 0, 24)
-            })
-        }
-
-        btnLiveToggle = styledButton("Старт опроса датчиков", "#00796B", 16f) {
-            if (isLivePolling) stopLivePolling() else startLivePolling()
-        }
-
-        layout.addView(btnBack)
-        layout.addView(tvLiveStatus)
-        layout.addView(row1)
-        layout.addView(row2)
-        layout.addView(btnLiveToggle)
-        return layout
-    }
-
-    private fun createSensorCard(title: String, initialVal: String, accentHex: String): Pair<LinearLayout, TextView> {
-        val card = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(24, 28, 24, 28)
-            background = roundedBg("#1E1E1E", 20f, "#2C2C2C")
-            gravity = Gravity.CENTER_HORIZONTAL
-        }
-
-        val tvTitle = TextView(this).apply {
-            text = title
-            textSize = 14f
-            setTextColor(Color.parseColor("#B0BEC5"))
-            gravity = Gravity.CENTER
-        }
-
-        val tvVal = TextView(this).apply {
-            text = initialVal
-            textSize = 26f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(Color.parseColor(accentHex))
-            setPadding(0, 12, 0, 0)
-            gravity = Gravity.CENTER
-        }
-
-        card.addView(tvTitle)
-        card.addView(tvVal)
-        return Pair(card, tvVal)
-    }
-
     private fun openLiveDataScreen() {
         mainContainer.visibility = View.GONE
         liveContainer.visibility = View.VISIBLE
-        val mode = if (swDemoMode.isChecked) "ДЕМО" else "USB OTG"
-        tvLiveStatus.text = "${currentProfile.shortName} | Режим: $mode | Готов к запуску"
+        liveDataScreen.onOpen()
     }
 
     private fun closeLiveDataScreen() {
-        stopLivePolling()
+        liveDataScreen.stop()
         liveContainer.visibility = View.GONE
         mainContainer.visibility = View.VISIBLE
     }
 
-    private fun startLivePolling() {
-        if (swDemoMode.isChecked) {
-            isLivePolling = true
-            btnLiveToggle.text = "Стоп"
-            btnLiveToggle.background = roundedBg("#C62828", 20f)
-            tvLiveStatus.text = "${currentProfile.shortName} | ДЕМО | Опрос активен (2 Гц)..."
-
-            Thread {
-                var tick = 0
-                while (isLivePolling) {
-                    val snap = UcdsEmulator.readDemoLiveData(tick++)
-                    runOnUiThread {
-                        tvRpmVal.text = "${snap.rpm} RPM"
-                        tvTempVal.text = "${snap.coolantTempC} °C"
-                        tvVoltVal.text = String.format(Locale.US, "%.1f V", snap.batteryVolts)
-                        tvSpeedVal.text = "${snap.speedKmh} км/ч"
-                    }
-                    try {
-                        Thread.sleep(500)
-                    } catch (_: InterruptedException) {
-                        break
-                    }
-                }
-            }.start()
-            return
-        }
-
-        val adapter = UsbAdapterDetector.findBestAdapter(usbManager.deviceList.values)
-        if (adapter == null) {
-            tvLiveStatus.text = "USB: адаптер не найден. Подключи ELM327 через OTG."
-            return
-        }
-        if (adapter.kind != DetectedAdapterKind.ELM327_USB) {
-            tvLiveStatus.text = "UCDS: для Live Data нужен кодировщик 05 CA (подключи ELM327 USB)"
-            return
-        }
-        if (!usbManager.hasPermission(adapter.device)) {
-            tvLiveStatus.text = "Нет разрешения USB. Нажми «Тест USB» в главном меню."
-            return
-        }
-        val conn = usbManager.openDevice(adapter.device)
-        if (conn == null) {
-            tvLiveStatus.text = "Ошибка: не удалось открыть ELM327 USB."
-            return
-        }
-
-        isLivePolling = true
-        btnLiveToggle.text = "Стоп"
-        btnLiveToggle.background = roundedBg("#C62828", 20f)
-        tvLiveStatus.text = "ELM327 (${adapter.chipName}) | Инициализация..."
-
-        Thread {
-            val elm = Elm327UsbTransport(conn, adapter.device)
-            try {
-                if (!elm.open() || !elm.initAdapter { }) {
-                    runOnUiThread {
-                        tvLiveStatus.text = "ELM327: ошибка инициализации (проверь зажигание)"
-                        stopLivePolling()
-                    }
-                    return@Thread
-                }
-                elm.prepareLiveData()
-                runOnUiThread {
-                    tvLiveStatus.text = "ELM327 (${adapter.chipName}) | Живые данные OBD-II"
-                }
-                while (isLivePolling) {
-                    val snap = elm.readLiveData()
-                    runOnUiThread {
-                        tvRpmVal.text = "${snap.rpm} RPM"
-                        tvTempVal.text = "${snap.coolantTempC} °C"
-                        tvVoltVal.text = String.format(Locale.US, "%.1f V", snap.batteryVolts)
-                        tvSpeedVal.text = "${snap.speedKmh} км/ч"
-                    }
-                    try {
-                        Thread.sleep(250)
-                    } catch (_: InterruptedException) {
-                        break
-                    }
-                }
-            } catch (e: Exception) {
-                runOnUiThread {
-                    tvLiveStatus.text = "Ошибка ELM327: ${e.message}"
-                    stopLivePolling()
-                }
-            } finally {
-                elm.close()
-                conn.close()
-            }
-        }.start()
-    }
-
-    private fun stopLivePolling() {
-        isLivePolling = false
-        btnLiveToggle.text = "Старт опроса датчиков"
-        btnLiveToggle.background = roundedBg("#00796B", 20f)
-        val mode = if (swDemoMode.isChecked) "ДЕМО" else "USB OTG"
-        tvLiveStatus.text = "${currentProfile.shortName} | Режим: $mode | Остановлено"
-    }
-
     override fun onDestroy() {
-        isLivePolling = false
+        liveDataScreen.stop()
         super.onDestroy()
         unregisterReceiver(usbReceiver)
     }

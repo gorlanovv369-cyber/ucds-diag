@@ -5,10 +5,31 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 
 data class LiveDataSnapshot(
-    val rpm: Int,
-    val coolantTempC: Int,
-    val batteryVolts: Double,
-    val speedKmh: Int
+    val rpm: Int = 0,
+    val coolantTempC: Int? = null,
+    val batteryVolts: Double? = null,
+    val speedKmh: Int = 0,
+    val engineLoadPct: Double? = null,
+    val throttlePct: Double? = null,
+    val stftPct: Double? = null,
+    val ltftPct: Double? = null,
+    val timingDeg: Double? = null,
+    val mapKpa: Int? = null,
+    val intakeTempC: Int? = null,
+    val mafGs: Double? = null
+)
+
+data class FreezeFrameSnapshot(
+    val dtcCode: String?,
+    val rpm: Int?,
+    val coolantTempC: Int?,
+    val speedKmh: Int?,
+    val engineLoadPct: Double?,
+    val stftPct: Double?,
+    val ltftPct: Double?,
+    val mapKpa: Int?,
+    val intakeTempC: Int?,
+    val statusNote: String
 )
 
 object DtcDictionary {
@@ -190,17 +211,56 @@ object UcdsEmulator {
         }
     }
 
-    fun readDemoLiveData(tick: Int): LiveDataSnapshot {
+    fun readDemoLiveData(tick: Int, extended: Boolean = true): LiveDataSnapshot {
         val wave = (sin(tick * 0.25) + 1.0) / 2.0
         val rpm = (780 + wave * 1850).roundToInt()
         val coolant = (88 + sin(tick * 0.1) * 3.0).roundToInt()
         val voltage = 14.1 + sin(tick * 0.2) * 0.2
         val speed = (wave * 62).roundToInt()
+        if (!extended) {
+            return LiveDataSnapshot(
+                rpm = rpm,
+                coolantTempC = coolant,
+                batteryVolts = voltage,
+                speedKmh = speed
+            )
+        }
         return LiveDataSnapshot(
             rpm = rpm,
             coolantTempC = coolant,
             batteryVolts = voltage,
-            speedKmh = speed
+            speedKmh = speed,
+            engineLoadPct = 21.0 + wave * 38.0,
+            throttlePct = 13.5 + wave * 29.0,
+            stftPct = sin(tick * 0.35) * 3.9,
+            ltftPct = 2.3 + sin(tick * 0.08) * 0.8,
+            timingDeg = 9.5 + wave * 18.0,
+            mapKpa = (31 + wave * 42).roundToInt(),
+            intakeTempC = (26 + sin(tick * 0.05) * 4.0).roundToInt(),
+            mafGs = 2.6 + wave * 11.4
+        )
+    }
+
+    fun readDemoFreezeFrame(profile: VehicleProfile): FreezeFrameSnapshot {
+        val sampleDtc = when (profile.id) {
+            "ford_focus2" -> "P0420"
+            "ford_focus3" -> "P0171"
+            "ford_mondeo4" -> "P0128"
+            "ford_kuga" -> "P0420"
+            "ford_fiesta" -> "P0302"
+            else -> "P0171"
+        }
+        return FreezeFrameSnapshot(
+            dtcCode = sampleDtc,
+            rpm = 2340,
+            coolantTempC = 91,
+            speedKmh = 64,
+            engineLoadPct = 46.7,
+            stftPct = 6.3,
+            ltftPct = 8.6,
+            mapKpa = 58,
+            intakeTempC = 32,
+            statusNote = "[DEMO] Стоп-кадр прочитан (${profile.shortName})"
         )
     }
 

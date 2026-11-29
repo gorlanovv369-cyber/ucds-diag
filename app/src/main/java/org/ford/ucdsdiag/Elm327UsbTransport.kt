@@ -17,6 +17,7 @@ class Elm327UsbTransport(
     private var epIn: UsbEndpoint? = null
     private var epOut: UsbEndpoint? = null
     private var activeBaud = 38400
+    private val unsupportedPids = mutableSetOf<String>()
 
     fun open(): Boolean {
         for (i in 0 until device.interfaceCount) {
@@ -398,36 +399,146 @@ class Elm327UsbTransport(
     }
 
     fun prepareLiveData() {
+        unsupportedPids.clear()
         sendCommand("ATSH7DF", 400)
         sendCommand("ATAR", 400)
     }
 
-    fun readLiveData(): LiveDataSnapshot {
-        val rpmRaw = extractHexPayload(sendCommand("010C", 700))
-        val rpm = Regex("410C([0-9A-F]{2})([0-9A-F]{2})").find(rpmRaw)?.let { m ->
-            val a = m.groupValues[1].toInt(16)
-            val b = m.groupValues[2].toInt(16)
-            ((a * 256) + b) / 4
+    private fun queryPidHex(pid: String, timeoutMs: Int = 600): String? {
+        if (pid in unsupportedPids) return null
+        val resp = sendCommand(pid, timeoutMs)
+        val upper = resp.uppercase(Locale.US)
+        if (upper.contains("NO DATA") || upper.contains("7F01") || upper.contains("7F02")) {
+            unsupportedPids.add(pid)
+            return null
+        }
+        val hex = extractHexPayload(resp)
+        return if (hex.length >= 4) hex else null
+    }
+
+    fun readLiveData(extended: Boolean = true): LiveDataSnapshot {
+        val rpm = queryPidHex("010C")?.let { raw ->
+            Regex("410C([0-9A-F]{2})([0-9A-F]{2})").find(raw)?.let { m ->
+                ((m.groupValues[1].toInt(16) * 256) + m.groupValues[2].toInt(16)) / 4
+            }
         } ?: 0
 
-        val tempRaw = extractHexPayload(sendCommand("0105", 700))
-        val coolant = Regex("4105([0-9A-F]{2})").find(tempRaw)?.let { m ->
-            m.groupValues[1].toInt(16) - 40
+        val coolant = queryPidHex("0105")?.let { raw ->
+            Regex("4105([0-9A-F]{2})").find(raw)?.groupValues?.get(1)?.toInt(16)?.minus(40)
+        }
+
+        val voltRaw = sendCommand("ATRV", 500)
+        val volts = Regex("""(\d+(?:\.\d+)?)""").find(voltRaw)?.groupValues?.get(1)?.toDoubleOrNull()
+
+        val speed = queryPidHex("010D")?.let { raw ->
+            Regex("410D([0-9A-F]{2})").find(raw)?.groupValues?.get(1)?.toInt(16)
         } ?: 0
 
-        val voltRaw = sendCommand("ATRV", 600)
-        val volts = Regex("""(\d+(?:\.\d+)?)""").find(voltRaw)?.groupValues?.get(1)?.toDoubleOrNull() ?: 0.0
+        if (!extended) {
+            return LiveDataSnapshot(
+                rpm = rpm,
+                coolantTempC = coolant,
+                batteryVolts = volts,
+                speedKmh = speed
+            )
+        }
 
-        val speedRaw = extractHexPayload(sendCommand("010D", 700))
-        val speed = Regex("410D([0-9A-F]{2})").find(speedRaw)?.let { m ->
-            m.groupValues[1].toInt(16)
-        } ?: 0
+        val load = queryPidHex("0104")?.let { raw ->
+            Regex("4104([0-9A-F]{2})").find(raw)?.groupValues?.get(1)?.toInt(16)?.let { it * 100.0 / 255.0 }
+        }
+        val throttle = queryPidHex("0111")?.let { raw ->
+            Regex("4111([0-9A-F]{2})").find(raw)?.groupValues?.get(1)?.toInt(16)?.let { it * 100.0 / 255.0 }
+        }
+        val stft = queryPidHex("0106")?.let { raw ->
+            Regex("4106([0-9A-F]{2})").find(raw)?.groupValues?.get(1)?.toInt(16)?.let { (it - 128) * 100.0 / 128.0 }
+        }
+        val ltft = queryPidHex("0107")?.let { raw ->
+            Regex("4107([0-9A-F]{2})").find(raw)?.groupValues?.get(1)?.toInt(16)?.let { (it - 128) * 100.0 / 128.0 }
+        }
+        val timing = queryPidHex("010E")?.let { raw ->
+            Regex("410E([0-9A-F]{2})").find(raw)?.groupValues?.get(1)?.toInt(16)?.let { (it / 2.0) - 64.0 }
+        }
+        val mapKpa = queryPidHex("010B")?.let { raw ->
+            Regex("410B([0-9A-F]{2})").find(raw)?.groupValues?.get(1)?.toInt(16)
+        }
+        val iat = queryPidHex("010F")?.let { raw ->
+            Regex("410F([0-9A-F]{2})").find(raw)?.groupValues?.get(1)?.toInt(16)?.minus(40)
+        }
+        val maf = queryPidHex("0110")?.let { raw ->
+            Regex("4110([0-9A-F]{2})([0-9A-F]{2})").find(raw)?.let { m ->
+                ((m.groupValues[1].toInt(16) * 256) + m.groupValues[2].toInt(16)) / 100.0
+            }
+        }
 
         return LiveDataSnapshot(
             rpm = rpm,
             coolantTempC = coolant,
             batteryVolts = volts,
-            speedKmh = speed
+            speedKmh = speed,
+            engineLoadPct = load,
+            throttlePct = throttle,
+            stftPct = stft,
+            ltftPct = ltft,
+            timingDeg = timing,
+            mapKpa = mapKpa,
+            intakeTempC = iat,
+            mafGs = maf
+        )
+    }
+
+    fun readFreezeFrame(): FreezeFrameSnapshot {
+        sendCommand("ATSH7DF", 400)
+        sendCommand("ATAR", 400)
+
+        fun queryMode02(pid: String): String {
+            val resp = sendCommand("02${pid}00", 1200)
+            return if (isGoodObdReply(resp)) extractHexPayload(resp) else ""
+        }
+
+        val dtcRaw = queryMode02("02")
+        val dtcCode = Regex("420200([0-9A-F]{2})([0-9A-F]{2})").find(dtcRaw)?.let { m ->
+            val b1 = m.groupValues[1].toInt(16)
+            val b2 = m.groupValues[2].toInt(16)
+            if (b1 == 0 && b2 == 0) null else decodeTwoByteDtc(b1, b2)
+        }
+
+        if (dtcCode == null && dtcRaw.isEmpty()) {
+            return FreezeFrameSnapshot(
+                dtcCode = null,
+                rpm = null,
+                coolantTempC = null,
+                speedKmh = null,
+                engineLoadPct = null,
+                stftPct = null,
+                ltftPct = null,
+                mapKpa = null,
+                intakeTempC = null,
+                statusNote = "Стоп-кадр пуст или не поддерживается блоком"
+            )
+        }
+
+        val rpm = Regex("420C00([0-9A-F]{2})([0-9A-F]{2})").find(queryMode02("0C"))?.let { m ->
+            ((m.groupValues[1].toInt(16) * 256) + m.groupValues[2].toInt(16)) / 4
+        }
+        val coolant = Regex("420500([0-9A-F]{2})").find(queryMode02("05"))?.groupValues?.get(1)?.toInt(16)?.minus(40)
+        val speed = Regex("420D00([0-9A-F]{2})").find(queryMode02("0D"))?.groupValues?.get(1)?.toInt(16)
+        val load = Regex("420400([0-9A-F]{2})").find(queryMode02("04"))?.groupValues?.get(1)?.toInt(16)?.let { it * 100.0 / 255.0 }
+        val stft = Regex("420600([0-9A-F]{2})").find(queryMode02("06"))?.groupValues?.get(1)?.toInt(16)?.let { (it - 128) * 100.0 / 128.0 }
+        val ltft = Regex("420700([0-9A-F]{2})").find(queryMode02("07"))?.groupValues?.get(1)?.toInt(16)?.let { (it - 128) * 100.0 / 128.0 }
+        val mapKpa = Regex("420B00([0-9A-F]{2})").find(queryMode02("0B"))?.groupValues?.get(1)?.toInt(16)
+        val iat = Regex("420F00([0-9A-F]{2})").find(queryMode02("0F"))?.groupValues?.get(1)?.toInt(16)?.minus(40)
+
+        return FreezeFrameSnapshot(
+            dtcCode = dtcCode,
+            rpm = rpm,
+            coolantTempC = coolant,
+            speedKmh = speed,
+            engineLoadPct = load,
+            stftPct = stft,
+            ltftPct = ltft,
+            mapKpa = mapKpa,
+            intakeTempC = iat,
+            statusNote = if (dtcCode != null) "Стоп-кадр найден для $dtcCode" else "Активных ошибок в стоп-кадре нет"
         )
     }
 
