@@ -734,13 +734,26 @@ class MainActivity : Activity() {
                             return@Thread
                         }
                         try {
-                            val rxBytes = if (isCtrl) {
-                                ucds.sendControlCommand(bytes)
+                            if (isCtrl) {
+                                val rxBytes = ucds.sendControlCommand(bytes)
+                                val rxText = rxBytes?.joinToString(" ") { "%02X".format(it) } ?: "Нет ответа / ERR"
+                                runOnUiThread { hexLog("RX [$channelName] <- $rxText") }
                             } else {
-                                if (ucds.sendCanRaw(bytes)) ucds.readCanRaw(500) else null
+                                if (ucds.sendCanRaw(bytes)) {
+                                    val deadline = System.currentTimeMillis() + 800
+                                    var gotAny = false
+                                    while (System.currentTimeMillis() < deadline) {
+                                        val rxBytes = ucds.readCanRaw(250) ?: break
+                                        gotAny = true
+                                        val rxText = rxBytes.joinToString(" ") { "%02X".format(it) }
+                                        runOnUiThread { hexLog("RX [$channelName] <- $rxText") }
+                                        if (!(rxBytes.size == 1 && rxBytes[0] == 0x14.toByte())) break
+                                    }
+                                    if (!gotAny) runOnUiThread { hexLog("RX [$channelName] <- Нет ответа") }
+                                } else {
+                                    runOnUiThread { hexLog("RX [$channelName] <- Ошибка отправки") }
+                                }
                             }
-                            val rxText = rxBytes?.joinToString(" ") { "%02X".format(it) } ?: "Нет ответа / ERR"
-                            runOnUiThread { hexLog("RX [$channelName] <- $rxText") }
                         } finally {
                             ucds.close()
                         }
