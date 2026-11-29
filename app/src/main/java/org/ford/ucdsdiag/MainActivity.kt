@@ -9,15 +9,18 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageInstaller
+import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.provider.MediaStore
+import android.provider.OpenableColumns
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
@@ -43,6 +46,8 @@ class MainActivity : Activity() {
         private const val UCDS_PID = 0x1234
         private const val ACTION_USB_PERMISSION = "org.ford.ucdsdiag.USB_PERMISSION"
         private const val ACTION_INSTALL_COMPLETE = "org.ford.ucdsdiag.INSTALL_COMPLETE"
+        private const val REQ_PICK_FIRMWARE = 4001
+        private const val MAX_FIRMWARE_BYTES = 32 * 1024 * 1024
 
         private const val PREFS_NAME = "ucds_diag_prefs"
         private const val KEY_AUTO_UPDATE = "auto_update_enabled"
@@ -57,12 +62,15 @@ class MainActivity : Activity() {
     private lateinit var liveContainer: LinearLayout
     private lateinit var hexContainer: LinearLayout
     private lateinit var lookupContainer: LinearLayout
+    private lateinit var flashContainer: LinearLayout
 
+    private lateinit var tvModeBadge: TextView
     private lateinit var logScroll: ScrollView
     private lateinit var logView: TextView
     private lateinit var btnTargetModule: Button
     private lateinit var btnScan: Button
     private lateinit var btnProtocol: Button
+    private lateinit var btnFlash: Button
     private lateinit var btnClearDtc: Button
     private lateinit var btnSaveReport: Button
     private lateinit var btnLiveData: Button
@@ -93,8 +101,17 @@ class MainActivity : Activity() {
     private lateinit var tvDtcCount: TextView
     private lateinit var tvDtcResults: TextView
 
-    // 0 = Все модули, 1..N = конкретный блок из DEFAULT_FORD_MODULES
+    // Элементы экрана Прошивки / VBF
+    private lateinit var tvFlashStatus: TextView
+    private lateinit var tvFlashSummary: TextView
+    private lateinit var btnFlashPick: Button
+    private lateinit var btnFlashDemo: Button
+    private lateinit var btnFlashRun: Button
+    private lateinit var flashLogScroll: ScrollView
+    private lateinit var flashLogView: TextView
+
     private var selectedModuleIndex = 0
+    private var loadedFirmware: ParsedFirmwareFile? = null
 
     @Volatile
     private var isBusy = false
@@ -135,6 +152,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        actionBar?.hide()
         window.statusBarColor = Color.parseColor("#121212")
         window.navigationBarColor = Color.parseColor("#121212")
 
@@ -156,6 +174,7 @@ class MainActivity : Activity() {
         liveContainer = buildLiveDataScreen().apply { visibility = View.GONE }
         hexContainer = buildHexConsoleScreen().apply { visibility = View.GONE }
         lookupContainer = buildDtcLookupScreen().apply { visibility = View.GONE }
+        flashContainer = buildFlashScreen().apply { visibility = View.GONE }
 
         val match = LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
@@ -165,6 +184,7 @@ class MainActivity : Activity() {
         root.addView(liveContainer, match)
         root.addView(hexContainer, match)
         root.addView(lookupContainer, match)
+        root.addView(flashContainer, match)
         setContentView(root)
 
         val filter = IntentFilter().apply {
@@ -179,6 +199,17 @@ class MainActivity : Activity() {
 
         if (autoUpdateEnabled) {
             checkAndDownloadUpdate(force = false)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onBackPressed() {
+        when {
+            liveContainer.visibility == View.VISIBLE -> closeLiveDataScreen()
+            hexContainer.visibility == View.VISIBLE -> closeHexConsoleScreen()
+            lookupContainer.visibility == View.VISIBLE -> closeDtcLookupScreen()
+            flashContainer.visibility == View.VISIBLE -> closeFlashScreen()
+            else -> super.onBackPressed()
         }
     }
 
@@ -200,9 +231,34 @@ class MainActivity : Activity() {
             setTextColor(Color.WHITE)
             setTypeface(null, Typeface.BOLD)
             background = roundedBg(bgHex, 20f)
-            setPadding(12, 20, 12, 20)
+            setPadding(12, 18, 12, 18)
             setOnClickListener { onClick() }
         }
+    }
+
+    private fun applySwitchStyle(sw: Switch, label: String, onHex: String = "#00E676") {
+        val checked = sw.isChecked
+        sw.text = "$label: ${if (checked) "ВКЛ" else "ВЫКЛ"}"
+        sw.setTextColor(Color.parseColor(if (checked) "#ECEFF1" else "#90A4AE"))
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            sw.thumbTintList = ColorStateList.valueOf(
+                Color.parseColor(if (checked) onHex else "#78909C")
+            )
+            sw.trackTintList = ColorStateList.valueOf(
+                Color.parseColor(if (checked) "#1B5E20" else "#37474F")
+            )
+        }
+    }
+
+    private fun updateModeBadge() {
+        val isDemo = swDemoMode.isChecked
+        tvModeBadge.text = if (isDemo) "DEMO" else "USB OTG"
+        tvModeBadge.setTextColor(Color.parseColor(if (isDemo) "#00E676" else "#4FC3F7"))
+        tvModeBadge.background = roundedBg(
+            if (isDemo) "#102A1C" else "#0D2538",
+            14f,
+            if (isDemo) "#00C853" else "#0288D1"
+        )
     }
 
     private fun getSelectedTargets(): List<CanModuleTarget> {
@@ -261,8 +317,14 @@ class MainActivity : Activity() {
     ): LinearLayout {
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(28, 28, 28, 24)
+            setPadding(24, 24, 24, 20)
             setBackgroundColor(Color.parseColor("#121212"))
+        }
+
+        val headerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(4, 0, 4, 12)
         }
 
         val header = TextView(this).apply {
@@ -270,39 +332,49 @@ class MainActivity : Activity() {
             textSize = 22f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.parseColor("#4FC3F7"))
-            setPadding(4, 0, 0, 14)
         }
+
+        tvModeBadge = TextView(this).apply {
+            textSize = 12f
+            setTypeface(null, Typeface.BOLD)
+            setPadding(16, 8, 16, 8)
+        }
+
+        headerRow.addView(header, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        headerRow.addView(tvModeBadge)
 
         val switchesCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = roundedBg("#1E1E1E", 20f, "#2C2C2C")
-            setPadding(24, 14, 24, 14)
+            setPadding(22, 12, 22, 12)
         }
 
         swDemoMode = Switch(this).apply {
-            text = "Демо-режим (без OTG)"
-            textSize = 15f
-            setTextColor(Color.parseColor("#ECEFF1"))
+            textSize = 14f
             isChecked = demoModeEnabled
             setPadding(0, 6, 0, 10)
+            applySwitchStyle(this, "Демо-режим (без OTG)", "#00E676")
             setOnCheckedChangeListener { _, isChecked ->
                 prefs.edit().putBoolean(KEY_DEMO_MODE, isChecked).apply()
+                applySwitchStyle(this, "Демо-режим (без OTG)", "#00E676")
+                updateModeBadge()
                 log("Режим работы: ${if (isChecked) "ДЕМО (эмулятор)" else "РЕАЛЬНЫЙ USB OTG"}")
             }
         }
 
         swAutoUpdate = Switch(this).apply {
-            text = "Автообновление APK"
-            textSize = 15f
-            setTextColor(Color.parseColor("#B0BEC5"))
+            textSize = 14f
             isChecked = autoUpdateEnabled
             setPadding(0, 6, 0, 6)
+            applySwitchStyle(this, "Автообновление APK", "#4FC3F7")
             setOnCheckedChangeListener { _, isChecked ->
                 prefs.edit().putBoolean(KEY_AUTO_UPDATE, isChecked).apply()
+                applySwitchStyle(this, "Автообновление APK", "#4FC3F7")
                 log("Автообновление: ${if (isChecked) "ВКЛ" else "ВЫКЛ"}")
             }
         }
 
+        updateModeBadge()
         switchesCard.addView(swDemoMode)
         switchesCard.addView(swAutoUpdate)
 
@@ -312,7 +384,7 @@ class MainActivity : Activity() {
             setTextColor(Color.parseColor("#81D4FA"))
             setTypeface(null, Typeface.BOLD)
             background = roundedBg("#1B263B", 18f, "#37474F")
-            setPadding(20, 18, 20, 18)
+            setPadding(18, 16, 18, 16)
             setOnClickListener { showTargetModuleDialog() }
         }
 
@@ -334,19 +406,23 @@ class MainActivity : Activity() {
             openDtcLookupScreen()
         }
 
-        btnScan = styledButton("Тест USB / UCDS", "#37474F", 14f) {
-            if (swDemoMode.isChecked) runDemoInspect() else scanUsb(runProtocolTest = false)
+        btnFlash = styledButton("Прошивка / VBF", "#6A1B9A", 14f) {
+            openFlashScreen()
         }
 
         btnClearDtc = styledButton("Сбросить DTC", "#C62828", 14f) {
             confirmAndClearDtc()
         }
 
-        btnSaveReport = styledButton("Сохранить отчёт", "#4527A0", 14f) {
+        btnScan = styledButton("Тест USB", "#37474F", 13f) {
+            if (swDemoMode.isChecked) runDemoInspect() else scanUsb(runProtocolTest = false)
+        }
+
+        btnSaveReport = styledButton("Отчёт", "#4527A0", 13f) {
             saveReportToDownloads()
         }
 
-        btnCheckUpdate = styledButton("Обновить APK", "#263238", 14f) {
+        btnCheckUpdate = styledButton("Обновить", "#263238", 13f) {
             checkAndDownloadUpdate(force = true)
         }
 
@@ -365,21 +441,24 @@ class MainActivity : Activity() {
 
         val rowActions1 = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            addView(btnScan, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                setMargins(0, 0, 8, 0)
+            addView(btnFlash, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                setMargins(0, 0, 6, 0)
             })
             addView(btnClearDtc, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                setMargins(8, 0, 0, 0)
+                setMargins(6, 0, 0, 0)
             })
         }
 
         val rowActions2 = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
+            addView(btnScan, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                setMargins(0, 0, 6, 0)
+            })
             addView(btnSaveReport, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                setMargins(0, 0, 8, 0)
+                setMargins(6, 0, 6, 0)
             })
             addView(btnCheckUpdate, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                setMargins(8, 0, 0, 0)
+                setMargins(6, 0, 0, 0)
             })
         }
 
@@ -388,7 +467,7 @@ class MainActivity : Activity() {
             textSize = 12f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.parseColor("#78909C"))
-            setPadding(4, 14, 0, 8)
+            setPadding(4, 12, 0, 6)
         }
 
         logView = TextView(this).apply {
@@ -400,16 +479,16 @@ class MainActivity : Activity() {
             textSize = 13f
             typeface = Typeface.MONOSPACE
             setTextColor(Color.parseColor("#C9D1D9"))
-            setLineSpacing(6f, 1.0f)
+            setLineSpacing(5f, 1.0f)
         }
 
         logScroll = ScrollView(this).apply {
             background = roundedBg("#0D1117", 18f, "#30363D")
-            setPadding(20, 16, 20, 16)
+            setPadding(18, 14, 18, 14)
             addView(logView)
         }
 
-        layout.addView(header)
+        layout.addView(headerRow)
         layout.addView(switchesCard, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
@@ -450,10 +529,398 @@ class MainActivity : Activity() {
         return layout
     }
 
+    // ==================== ЭКРАН ПРОШИВКИ / VBF & AS-BUILT ====================
+
+    private fun buildFlashScreen(): LinearLayout {
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(24, 24, 24, 20)
+            setBackgroundColor(Color.parseColor("#121212"))
+        }
+
+        val btnBack = styledButton("← Назад в меню", "#37474F", 15f) {
+            closeFlashScreen()
+        }
+
+        tvFlashStatus = TextView(this).apply {
+            text = "Прошивка VBF / As-Built (Beta)"
+            textSize = 15f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor("#CE93D8"))
+            setPadding(4, 14, 0, 10)
+        }
+
+        btnFlashPick = styledButton("Выбрать .vbf / .bin", "#1976D2", 14f) {
+            pickFirmwareFile()
+        }
+
+        btnFlashDemo = styledButton("Тестовый VBF (Focus 2)", "#00796B", 14f) {
+            loadDemoVbfFile()
+        }
+
+        val rowPick = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(btnFlashPick, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                setMargins(0, 0, 6, 0)
+            })
+            addView(btnFlashDemo, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                setMargins(6, 0, 0, 0)
+            })
+        }
+
+        tvFlashSummary = TextView(this).apply {
+            text = "Файл не выбран.\nВыбери заводской файл .vbf / .bin / .ab или нажми «Тестовый VBF (Focus 2)»."
+            textSize = 13f
+            typeface = Typeface.MONOSPACE
+            setTextColor(Color.parseColor("#ECEFF1"))
+            setLineSpacing(5f, 1.0f)
+            background = roundedBg("#1E1E1E", 16f, "#37474F")
+            setPadding(18, 16, 18, 16)
+        }
+
+        btnFlashRun = styledButton("Бэкап и проверка записи (Beta)", "#6A1B9A", 15f) {
+            confirmAndRunFlashSequence()
+        }
+
+        flashLogView = TextView(this).apply {
+            text = "Журнал проверки и записи прошивки.\n"
+            textSize = 13f
+            typeface = Typeface.MONOSPACE
+            setTextColor(Color.parseColor("#C9D1D9"))
+            setLineSpacing(5f, 1.0f)
+        }
+
+        flashLogScroll = ScrollView(this).apply {
+            background = roundedBg("#0D1117", 18f, "#30363D")
+            setPadding(18, 14, 18, 14)
+            addView(flashLogView)
+        }
+
+        layout.addView(btnBack)
+        layout.addView(tvFlashStatus)
+        layout.addView(rowPick, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { setMargins(0, 0, 0, 10) })
+        layout.addView(tvFlashSummary, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { setMargins(0, 0, 0, 10) })
+        layout.addView(btnFlashRun, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { setMargins(0, 0, 0, 12) })
+        layout.addView(flashLogScroll, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            0,
+            1f
+        ))
+
+        return layout
+    }
+
+    private fun openFlashScreen() {
+        mainContainer.visibility = View.GONE
+        flashContainer.visibility = View.VISIBLE
+        val mode = if (swDemoMode.isChecked) "ДЕМО (эмулятор)" else "РЕАЛЬНЫЙ USB OTG"
+        tvFlashStatus.text = "Прошивка VBF / As-Built | Режим: $mode"
+    }
+
+    private fun closeFlashScreen() {
+        flashContainer.visibility = View.GONE
+        mainContainer.visibility = View.VISIBLE
+    }
+
+    private fun flashLog(msg: String) {
+        flashLogView.append("$msg\n")
+        flashLogScroll.post { flashLogScroll.fullScroll(View.FOCUS_DOWN) }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun pickFirmwareFile() {
+        if (isBusy) return
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+        }
+        try {
+            startActivityForResult(intent, REQ_PICK_FIRMWARE)
+        } catch (e: Exception) {
+            flashLog("Не удалось открыть проводник: ${e.message}")
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_PICK_FIRMWARE && resultCode == RESULT_OK) {
+            val uri = data?.data ?: return
+            loadFirmwareFromUri(uri)
+        }
+    }
+
+    private fun resolveDisplayName(uri: Uri): String {
+        contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) {
+                val name = c.getString(0)
+                if (!name.isNullOrBlank()) return name
+            }
+        }
+        return uri.lastPathSegment ?: "firmware.bin"
+    }
+
+    private fun loadFirmwareFromUri(uri: Uri) {
+        if (isBusy) return
+        isBusy = true
+        setFlashControlsEnabled(false)
+        flashLog("Читаю файл...")
+
+        Thread {
+            try {
+                val fileName = resolveDisplayName(uri)
+                val bytes = contentResolver.openInputStream(uri)?.use { input ->
+                    val raw = input.readBytes()
+                    if (raw.size > MAX_FIRMWARE_BYTES) {
+                        throw IllegalArgumentException("Файл слишком большой (> 32 МБ)")
+                    }
+                    raw
+                } ?: throw IllegalStateException("Не удалось прочитать содержимое файла")
+
+                val parsed = VbfParser.parse(fileName, bytes)
+                runOnUiThread { applyParsedFirmware(parsed) }
+            } catch (e: Exception) {
+                runOnUiThread { flashLog("Ошибка чтения файла: ${e.message}") }
+            } finally {
+                runOnUiThread {
+                    isBusy = false
+                    setFlashControlsEnabled(true)
+                }
+            }
+        }.start()
+    }
+
+    private fun loadDemoVbfFile() {
+        if (isBusy) return
+        val (name, bytes) = VbfParser.createDemoFocus2Vbf()
+        val parsed = VbfParser.parse(name, bytes)
+        applyParsedFirmware(parsed)
+    }
+
+    private fun applyParsedFirmware(fw: ParsedFirmwareFile) {
+        loadedFirmware = fw
+        val formatLabel = when (fw.format) {
+            FirmwareFormat.FORD_VBF -> "Ford VBF v${fw.vbfVersion ?: "?"}"
+            FirmwareFormat.FORD_ASBUILT -> "Ford As-Built"
+            FirmwareFormat.RAW_BIN -> "Raw Binary (.bin)"
+        }
+        val crcSummary = when (fw.format) {
+            FirmwareFormat.FORD_VBF -> {
+                val okBlocks = fw.blocks.count { it.crcOk }
+                val fileStatus = when (fw.fileCrcOk) {
+                    true -> "OK"
+                    false -> "ОШИБКА"
+                    null -> "нет в заголовке"
+                }
+                "Блоков: ${fw.blocks.size} (CRC16 OK: $okBlocks/${fw.blocks.size}) | CRC32: $fileStatus"
+            }
+            FirmwareFormat.FORD_ASBUILT -> "Строк конфигурации: ${fw.asBuiltEntries.size}"
+            FirmwareFormat.RAW_BIN -> "Сегментов (по 4 КБ): ${fw.blocks.size}"
+        }
+
+        tvFlashSummary.text = buildString {
+            appendLine("Файл: ${fw.fileName} (${fw.totalBytes} Б)")
+            appendLine("Формат: $formatLabel")
+            if (fw.swPartNumber != null || fw.ecuAddressHex != null) {
+                appendLine("ECU: ${fw.ecuAddressHex ?: "?"} | Шина: ${fw.network ?: "?"} | Тип: ${fw.swPartType ?: "?"}")
+                appendLine("Партномер ПО: ${fw.swPartNumber ?: "?"}")
+            }
+            appendLine(crcSummary)
+            append("SHA-256: ${fw.sha256.take(24)}...")
+        }
+
+        flashLog("\n=== Разбор файла: ${fw.fileName} ===")
+        flashLog("Формат: $formatLabel | Размер: ${fw.totalBytes} Б")
+        if (fw.eraseRegions.isNotEmpty()) {
+            val regionsText = fw.eraseRegions.joinToString(", ") { (addr, len) ->
+                "0x%08X (%d Б)".format(addr, len)
+            }
+            flashLog("Области очистки (erase): $regionsText")
+        }
+        for (b in fw.blocks.take(8)) {
+            val status = if (b.crcOk) "OK" else "BAD"
+            flashLog(
+                "  Блок #${b.index}: 0x%08X | %d Б | CRC16=0x%04X [%s]".format(
+                    b.startAddress,
+                    b.length,
+                    b.actualCrc16,
+                    status
+                )
+            )
+        }
+        if (fw.blocks.size > 8) {
+            flashLog("  ... и ещё ${fw.blocks.size - 8} блоков")
+        }
+        for (entry in fw.asBuiltEntries.take(6)) {
+            flashLog("  AB: $entry")
+        }
+        for (w in fw.warnings) {
+            flashLog("  [!] $w")
+        }
+    }
+
+    private fun setFlashControlsEnabled(enabled: Boolean) {
+        btnFlashPick.isEnabled = enabled
+        btnFlashDemo.isEnabled = enabled
+        btnFlashRun.isEnabled = enabled
+    }
+
+    private fun confirmAndRunFlashSequence() {
+        if (isBusy) return
+        val fw = loadedFirmware
+        if (fw == null) {
+            flashLog("Сначала выбери файл прошивки или нажми «Тестовый VBF (Focus 2)».")
+            return
+        }
+
+        val hasBadCrc = fw.blocks.any { !it.crcOk } || fw.fileCrcOk == false
+        val warningText = if (hasBadCrc) {
+            "ВНИМАНИЕ: контрольная сумма файла повреждена! Запись такого файла заблокирована.\n\n"
+        } else {
+            ""
+        }
+        val modeLabel = if (swDemoMode.isChecked) "ДЕМО (симуляция UDS по блокам)" else "USB OTG (предпроверка)"
+
+        AlertDialog.Builder(this)
+            .setTitle("Бэкап и проверка записи")
+            .setMessage(
+                "${warningText}Файл: ${fw.fileName}\n" +
+                    "ECU: ${fw.ecuAddressHex ?: "по выбранному модулю"}\n" +
+                    "Блоков: ${fw.blocks.size}\n" +
+                    "Режим: $modeLabel\n\n" +
+                    "Перед запуском будет сохранён бэкап-манифест в папку Загрузки. Продолжить?"
+            )
+            .setPositiveButton("Запустить") { _, _ ->
+                if (hasBadCrc) {
+                    flashLog("[СТОП] Контрольная сумма не совпала — запись отменена для защиты блока.")
+                } else {
+                    runFlashBetaSequence(fw)
+                }
+            }
+            .setNegativeButton("Отмена", null)
+            .show()
+    }
+
+    private fun runFlashBetaSequence(fw: ParsedFirmwareFile) {
+        isBusy = true
+        setFlashControlsEnabled(false)
+
+        Thread {
+            try {
+                val stamp = SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.US).format(Date())
+                val backupName = "UCDS_FlashBackup_$stamp.txt"
+                val backupContent = buildString {
+                    appendLine("=== БЭКАП-МАНИФЕСТ ПРОШИВКИ UCDS ===")
+                    appendLine("Файл: ${fw.fileName}")
+                    appendLine("Формат: ${fw.format}")
+                    appendLine("Размер: ${fw.totalBytes} Б")
+                    appendLine("ECU: ${fw.ecuAddressHex ?: "-"}")
+                    appendLine("Партномер: ${fw.swPartNumber ?: "-"}")
+                    appendLine("SHA-256: ${fw.sha256}")
+                    appendLine("Блоков: ${fw.blocks.size}")
+                    fw.blocks.forEach { b ->
+                        appendLine("  #${b.index}: addr=0x%08X len=%d crc16=0x%04X".format(b.startAddress, b.length, b.actualCrc16))
+                    }
+                }
+
+                val savedPath = saveTextToDownloads(backupName, backupContent)
+                runOnUiThread {
+                    flashLog("\n--- Старт последовательности (Beta) ---")
+                    flashLog("1. Бэкап-манифест сохранён: ${savedPath ?: "ошибка сохранения"}")
+                }
+
+                if (swDemoMode.isChecked) {
+                    val ecu = fw.ecuAddressHex ?: "0x7E0"
+                    runOnUiThread { flashLog("2. [DEMO] Переход в Programming Session (0x10 02) -> $ecu...") }
+                    Thread.sleep(250)
+                    runOnUiThread { flashLog("   RX: 50 02 (Programming Session OK)") }
+
+                    runOnUiThread { flashLog("3. [DEMO] Security Access (0x27 01 / 0x27 02)...") }
+                    Thread.sleep(250)
+                    runOnUiThread { flashLog("   RX: 67 02 (Доступ к записи открыт)") }
+
+                    for (b in fw.blocks) {
+                        runOnUiThread {
+                            flashLog(
+                                "4. [DEMO] RequestDownload (0x34) блок #${b.index}: 0x%08X (%d Б)...".format(
+                                    b.startAddress,
+                                    b.length
+                                )
+                            )
+                        }
+                        Thread.sleep(220)
+                        runOnUiThread {
+                            flashLog("   TransferData (0x36) + Exit (0x37) -> OK (CRC16=0x%04X)".format(b.actualCrc16))
+                        }
+                    }
+
+                    runOnUiThread { flashLog("5. [DEMO] CheckMemory (0x31) и сброс ECU (0x11 01) -> OK!") }
+                    Thread.sleep(200)
+                    runOnUiThread { flashLog("[DEMO] Проверка записи завершена успешно.") }
+                } else {
+                    val device = usbManager.deviceList.values.firstOrNull {
+                        it.vendorId == UCDS_VID && it.productId == UCDS_PID
+                    }
+                    if (device == null) {
+                        runOnUiThread { flashLog("2. [USB] Адаптер UCDS (0x0483:0x1234) не подключён.") }
+                        return@Thread
+                    }
+                    if (!usbManager.hasPermission(device)) {
+                        runOnUiThread { flashLog("2. [USB] Нет разрешения USB. Нажми «Тест USB» в главном меню.") }
+                        return@Thread
+                    }
+                    val conn = usbManager.openDevice(device)
+                    if (conn == null) {
+                        runOnUiThread { flashLog("2. [USB] Не удалось открыть USB-соединение.") }
+                        return@Thread
+                    }
+                    try {
+                        val ucds = UcdsProtocol(conn, device)
+                        if (!ucds.open()) {
+                            runOnUiThread { flashLog("2. [USB] Не удалось захватить USB-интерфейс.") }
+                            return@Thread
+                        }
+                        try {
+                            runOnUiThread { flashLog("2. [USB] Адаптер UCDS открыт и готов к обмену.") }
+                            runOnUiThread {
+                                flashLog(
+                                    "3. [ЗАЩИТА] Реальная отправка кадров 0x34/0x36 заблокирована до переноса алгоритма шифрования 05 CA в UcdsProtocol.kt."
+                                )
+                            }
+                        } finally {
+                            ucds.close()
+                        }
+                    } finally {
+                        conn.close()
+                    }
+                }
+            } catch (e: Exception) {
+                runOnUiThread { flashLog("Ошибка проверки прошивки: ${e.message}") }
+            } finally {
+                runOnUiThread {
+                    isBusy = false
+                    setFlashControlsEnabled(true)
+                }
+            }
+        }.start()
+    }
+
+    // ==================== СПРАВОЧНИК DTC ====================
+
     private fun buildDtcLookupScreen(): LinearLayout {
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(28, 28, 28, 24)
+            setPadding(24, 24, 24, 20)
             setBackgroundColor(Color.parseColor("#121212"))
         }
 
@@ -565,10 +1032,12 @@ class MainActivity : Activity() {
         }
     }
 
+    // ==================== HEX-КОНСОЛЬ ====================
+
     private fun buildHexConsoleScreen(): LinearLayout {
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(28, 28, 28, 24)
+            setPadding(24, 24, 24, 20)
             setBackgroundColor(Color.parseColor("#121212"))
         }
 
@@ -584,11 +1053,13 @@ class MainActivity : Activity() {
         }
 
         swHexCtrl = Switch(this).apply {
-            text = "Канал CTRL (EP 0x02) вместо CAN (EP 0x01)"
             textSize = 14f
-            setTextColor(Color.parseColor("#ECEFF1"))
             isChecked = true
             setPadding(4, 6, 4, 12)
+            applySwitchStyle(this, "Канал CTRL (EP 0x02)", "#FFB74D")
+            setOnCheckedChangeListener { _, _ ->
+                applySwitchStyle(this, "Канал CTRL (EP 0x02)", "#FFB74D")
+            }
         }
 
         val presetRow = LinearLayout(this).apply {
@@ -665,7 +1136,7 @@ class MainActivity : Activity() {
 
         hexLogScroll = ScrollView(this).apply {
             background = roundedBg("#0D1117", 18f, "#30363D")
-            setPadding(20, 16, 20, 16)
+            setPadding(18, 14, 18, 14)
             addView(hexLogView)
         }
 
@@ -710,6 +1181,34 @@ class MainActivity : Activity() {
         hexLogScroll.post { hexLogScroll.fullScroll(View.FOCUS_DOWN) }
     }
 
+    private fun saveTextToDownloads(fileName: String, text: String): String? {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val values = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+                    put(MediaStore.Downloads.MIME_TYPE, "text/plain")
+                    put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                }
+                val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                if (uri != null) {
+                    contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(text.toByteArray(Charsets.UTF_8))
+                    }
+                    "Загрузки/$fileName"
+                } else {
+                    null
+                }
+            } else {
+                val dir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: filesDir
+                val file = File(dir, fileName)
+                file.writeText(text, Charsets.UTF_8)
+                file.absolutePath
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     private fun saveHexLogToDownloads() {
         val content = hexLogView.text?.toString()?.trim().orEmpty()
         if (content.isEmpty()) {
@@ -730,31 +1229,8 @@ class MainActivity : Activity() {
             appendLine(content)
         }
 
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                val values = ContentValues().apply {
-                    put(MediaStore.Downloads.DISPLAY_NAME, fileName)
-                    put(MediaStore.Downloads.MIME_TYPE, "text/plain")
-                    put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
-                }
-                val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                if (uri != null) {
-                    contentResolver.openOutputStream(uri)?.use { out ->
-                        out.write(dumpText.toByteArray(Charsets.UTF_8))
-                    }
-                    hexLog("HEX-лог сохранён в Загрузки: $fileName")
-                } else {
-                    hexLog("Ошибка: не удалось создать файл в Загрузках.")
-                }
-            } else {
-                val dir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: filesDir
-                val file = File(dir, fileName)
-                file.writeText(dumpText, Charsets.UTF_8)
-                hexLog("HEX-лог сохранён: ${file.absolutePath}")
-            }
-        } catch (e: Exception) {
-            hexLog("Ошибка сохранения HEX-лога: ${e.message}")
-        }
+        val saved = saveTextToDownloads(fileName, dumpText)
+        hexLog(if (saved != null) "HEX-лог сохранён: $saved" else "Ошибка сохранения HEX-лога.")
     }
 
     private fun sendManualHex() {
@@ -872,31 +1348,8 @@ class MainActivity : Activity() {
             appendLine(logContent)
         }
 
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                val values = ContentValues().apply {
-                    put(MediaStore.Downloads.DISPLAY_NAME, fileName)
-                    put(MediaStore.Downloads.MIME_TYPE, "text/plain")
-                    put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
-                }
-                val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                if (uri != null) {
-                    contentResolver.openOutputStream(uri)?.use { out ->
-                        out.write(reportText.toByteArray(Charsets.UTF_8))
-                    }
-                    log("\nОтчёт сохранён в Загрузки: $fileName")
-                } else {
-                    log("\nОшибка: не удалось создать файл в Загрузках.")
-                }
-            } else {
-                val dir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: filesDir
-                val file = File(dir, fileName)
-                file.writeText(reportText, Charsets.UTF_8)
-                log("\nОтчёт сохранён: ${file.absolutePath}")
-            }
-        } catch (e: Exception) {
-            log("\nОшибка сохранения отчёта: ${e.message}")
-        }
+        val saved = saveTextToDownloads(fileName, reportText)
+        log(if (saved != null) "\nОтчёт сохранён: $saved" else "\nОшибка сохранения отчёта.")
     }
 
     private fun confirmAndClearDtc() {
@@ -942,10 +1395,12 @@ class MainActivity : Activity() {
         }.start()
     }
 
+    // ==================== ЖИВЫЕ ДАТЧИКИ (LIVE DATA) ====================
+
     private fun buildLiveDataScreen(): LinearLayout {
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(28, 28, 28, 28)
+            setPadding(24, 24, 24, 24)
             setBackgroundColor(Color.parseColor("#121212"))
         }
 
@@ -1096,6 +1551,7 @@ class MainActivity : Activity() {
         btnTargetModule.isEnabled = enabled
         btnScan.isEnabled = enabled
         btnProtocol.isEnabled = enabled
+        btnFlash.isEnabled = enabled
         btnClearDtc.isEnabled = enabled
         btnSaveReport.isEnabled = enabled
         btnLiveData.isEnabled = enabled
