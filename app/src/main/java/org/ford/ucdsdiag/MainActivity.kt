@@ -740,16 +740,25 @@ class MainActivity : Activity() {
                                 runOnUiThread { hexLog("RX [$channelName] <- $rxText") }
                             } else {
                                 if (ucds.sendCanRaw(bytes)) {
-                                    val deadline = System.currentTimeMillis() + 800
-                                    var gotAny = false
+                                    val deadline = System.currentTimeMillis() + 600
+                                    var gotData = false
+                                    var gotAck = false
                                     while (System.currentTimeMillis() < deadline) {
-                                        val rxBytes = ucds.readCanRaw(250) ?: break
-                                        gotAny = true
+                                        val rxBytes = ucds.readCanRaw(100) ?: break
+                                        if (rxBytes.size == 1 && rxBytes[0] == 0x14.toByte()) {
+                                            gotAck = true
+                                            Thread.sleep(20)
+                                            continue
+                                        }
+                                        gotData = true
                                         val rxText = rxBytes.joinToString(" ") { "%02X".format(it) }
                                         runOnUiThread { hexLog("RX [$channelName] <- $rxText") }
-                                        if (!(rxBytes.size == 1 && rxBytes[0] == 0x14.toByte())) break
+                                        break
                                     }
-                                    if (!gotAny) runOnUiThread { hexLog("RX [$channelName] <- Нет ответа") }
+                                    if (!gotData) {
+                                        val msg = if (gotAck) "14 (ACK, ответа с CAN нет)" else "Нет ответа"
+                                        runOnUiThread { hexLog("RX [$channelName] <- $msg") }
+                                    }
                                 } else {
                                     runOnUiThread { hexLog("RX [$channelName] <- Ошибка отправки") }
                                 }

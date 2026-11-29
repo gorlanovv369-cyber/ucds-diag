@@ -106,7 +106,17 @@ class UcdsProtocol(
         return if (received > 0) rxBuf.copyOf(received) else null
     }
 
+    fun flushBuffers() {
+        val buf = ByteArray(64)
+        epInCtrl?.let { ep -> while (connection.bulkTransfer(ep, buf, buf.size, 30) > 0) {} }
+        epInCan?.let { ep ->
+            var n = 0
+            while (n < 10 && connection.bulkTransfer(ep, buf, buf.size, 20) > 0) { n++ }
+        }
+    }
+
     fun initAndEnterCanMode(onLog: (String) -> Unit): Boolean {
+        flushBuffers()
         val r1 = sendControlCommand(byteArrayOf(0x05, 0x0E))
         onLog("1. Ping (05 0E) -> ${r1?.toHex() ?: "ERR"}")
 
