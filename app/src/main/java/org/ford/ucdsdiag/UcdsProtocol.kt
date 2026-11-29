@@ -16,7 +16,7 @@ data class CanModuleTarget(
     val rxId: Int,
     val name: String,
     val bus: CanBusType,
-    val sessionRequestHex: String,
+    val sessionRequestHex: String? = null,
     val preRequestHex: String? = null
 )
 
@@ -40,79 +40,8 @@ class UcdsProtocol(
     private var epInCtrl: UsbEndpoint? = null   // 0x82
 
     companion object {
-        val DEFAULT_FORD_MODULES = listOf(
-            CanModuleTarget(
-                txId = 0x7E0,
-                rxId = 0x7E8,
-                name = "PCM (Двигатель)",
-                bus = CanBusType.HS_CAN,
-                sessionRequestHex = "05a9915cf8f76039e6d11cc392",
-                preRequestHex = "0529d6cf2ee83a435dde3c90c1"
-            ),
-            CanModuleTarget(
-                txId = 0x7E1,
-                rxId = 0x7E9,
-                name = "TCM (АКПП)",
-                bus = CanBusType.HS_CAN,
-                sessionRequestHex = "05e9db18b5d38ffb041d20b2f9"
-            ),
-            CanModuleTarget(
-                txId = 0x760,
-                rxId = 0x768,
-                name = "ABS (Тормозная система)",
-                bus = CanBusType.HS_CAN,
-                sessionRequestHex = "0589486ae803e758ff629352b4"
-            ),
-            CanModuleTarget(
-                txId = 0x720,
-                rxId = 0x728,
-                name = "IPC (Приборная панель)",
-                bus = CanBusType.HS_CAN,
-                sessionRequestHex = "050936a42425174e17a8756584"
-            ),
-            CanModuleTarget(
-                txId = 0x726,
-                rxId = 0x72E,
-                name = "BCM / GEM (Кузовной модуль)",
-                bus = CanBusType.MS_CAN,
-                sessionRequestHex = "058a354dc48f46a4175cc15a0e"
-            ),
-            CanModuleTarget(
-                txId = 0x727,
-                rxId = 0x72F,
-                name = "ACM (Аудиомодуль)",
-                bus = CanBusType.MS_CAN,
-                sessionRequestHex = "058a28cbcbf11d045d3a51986a"
-            ),
-            CanModuleTarget(
-                txId = 0x737,
-                rxId = 0x73F,
-                name = "RCM / SRS (Подушки безопасности)",
-                bus = CanBusType.MS_CAN,
-                sessionRequestHex = "05eab3aae3070954c76254b7ce"
-            ),
-            CanModuleTarget(
-                txId = 0x740,
-                rxId = 0x748,
-                name = "PDM (Дверь пассажира)",
-                bus = CanBusType.MS_CAN,
-                sessionRequestHex = "052a734d968498c0ebaaf88813"
-            ),
-            CanModuleTarget(
-                txId = 0x741,
-                rxId = 0x749,
-                name = "DDM (Дверь водителя)",
-                bus = CanBusType.MS_CAN,
-                sessionRequestHex = "05ca2662732fc456f970fbb020"
-            ),
-            CanModuleTarget(
-                txId = 0x742,
-                rxId = 0x74A,
-                name = "HVAC (Климат-контроль)",
-                bus = CanBusType.MS_CAN,
-                sessionRequestHex = "05aaab0d45974e7c9db35bb187"
-            )
-        )
+        val DEFAULT_FORD_MODULES: List<CanModuleTarget>
+            get() = VehicleProfiles.focus2.modules
     }
 
     fun open(): Boolean {
@@ -248,7 +177,23 @@ class UcdsProtocol(
         for (target in targets) {
             val txHex = "0x${target.txId.toString(16).uppercase()}"
             val rxHex = "0x${target.rxId.toString(16).uppercase()}"
-            onLog("Модуль $txHex -> RX $rxHex (${target.name}, ${target.bus})...")
+            onLog("Модуль $txHex -> RX$rxHex (${target.name},${target.bus})...")
+
+            val reqHex = target.sessionRequestHex
+            if (reqHex.isNullOrBlank()) {
+                onLog("  -> пропуск (для этого авто нужен кодировщик 05 CA или ELM327)")
+                reports.add(
+                    ModuleDtcReport(
+                        txHex,
+                        target.name,
+                        target.bus,
+                        emptyList(),
+                        emptyList(),
+                        "Требуется TX-кодировщик 05 CA / ELM327"
+                    )
+                )
+                continue
+            }
 
             setFilter(target.bus, target.rxId)
             Thread.sleep(60)
@@ -259,7 +204,7 @@ class UcdsProtocol(
                 waitForCanData(timeoutMs = 200)
             }
 
-            sendCanRaw(target.sessionRequestHex.hexToBytes())
+            sendCanRaw(reqHex.hexToBytes())
             val report = collectModuleResponse(target, timeoutMs = 1000, onLog = onLog)
             reports.add(report)
         }

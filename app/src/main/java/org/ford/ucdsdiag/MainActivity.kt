@@ -54,6 +54,7 @@ class MainActivity : Activity() {
         private const val KEY_AUTO_UPDATE = "auto_update_enabled"
         private const val KEY_LAST_ETAG = "last_apk_etag"
         private const val KEY_DEMO_MODE = "demo_mode_enabled"
+        private const val KEY_VEHICLE_PROFILE = "selected_vehicle_profile_id"
         private const val GITHUB_APK_DIRECT_URL =
             "https://github.com/gorlanovv369-cyber/ucds-diag/releases/latest/download/app-debug.apk"
     }
@@ -64,12 +65,13 @@ class MainActivity : Activity() {
     private lateinit var hexContainer: LinearLayout
     private lateinit var lookupContainer: LinearLayout
     private lateinit var flashContainer: LinearLayout
-    private lateinit var configScreen: Focus2ConfigScreen
+    private lateinit var configScreen: VehicleConfigScreen
     private lateinit var configContainer: LinearLayout
 
     private lateinit var tvModeBadge: TextView
     private lateinit var logScroll: ScrollView
     private lateinit var logView: TextView
+    private lateinit var btnVehicleProfile: Button
     private lateinit var btnTargetModule: Button
     private lateinit var btnScan: Button
     private lateinit var btnProtocol: Button
@@ -114,6 +116,7 @@ class MainActivity : Activity() {
     private lateinit var flashLogScroll: ScrollView
     private lateinit var flashLogView: TextView
 
+    private var currentProfile: VehicleProfile = VehicleProfiles.focus2
     private var selectedModuleIndex = 0
     private var loadedFirmware: ParsedFirmwareFile? = null
 
@@ -164,6 +167,7 @@ class MainActivity : Activity() {
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val autoUpdateEnabled = prefs.getBoolean(KEY_AUTO_UPDATE, false)
         val demoModeEnabled = prefs.getBoolean(KEY_DEMO_MODE, true)
+        currentProfile = VehicleProfiles.byId(prefs.getString(KEY_VEHICLE_PROFILE, VehicleProfiles.focus2.id))
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -179,8 +183,9 @@ class MainActivity : Activity() {
         hexContainer = buildHexConsoleScreen().apply { visibility = View.GONE }
         lookupContainer = buildDtcLookupScreen().apply { visibility = View.GONE }
         flashContainer = buildFlashScreen().apply { visibility = View.GONE }
-        configScreen = Focus2ConfigScreen(
+        configScreen = VehicleConfigScreen(
             activity = this,
+            getProfile = { currentProfile },
             isDemoMode = { swDemoMode.isChecked },
             onBack = { closeConfigScreen() },
             onPickFile = { pickConfigFile() },
@@ -247,7 +252,7 @@ class MainActivity : Activity() {
             setTextColor(Color.WHITE)
             setTypeface(null, Typeface.BOLD)
             background = roundedBg(bgHex, 20f)
-            setPadding(12, 18, 12, 18)
+            setPadding(12, 16, 12, 16)
             setOnClickListener { onClick() }
         }
     }
@@ -278,7 +283,7 @@ class MainActivity : Activity() {
     }
 
     private fun getSelectedTargets(): List<CanModuleTarget> {
-        val all = UcdsProtocol.DEFAULT_FORD_MODULES
+        val all = currentProfile.modules
         return if (selectedModuleIndex <= 0 || selectedModuleIndex > all.size) {
             all
         } else {
@@ -286,11 +291,13 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun updateTargetModuleUi() {
-        val all = UcdsProtocol.DEFAULT_FORD_MODULES
+    private fun updateProfileAndModuleUi() {
+        btnVehicleProfile.text = "Авто: ${currentProfile.name} (${currentProfile.years}) ▼"
+        val all = currentProfile.modules
         if (selectedModuleIndex <= 0 || selectedModuleIndex > all.size) {
-            btnTargetModule.text = "Целевой модуль: Все модули (${all.size}) ▼"
-            btnProtocol.text = "Сканировать модули и DTC (${all.size})"
+            selectedModuleIndex = 0
+            btnTargetModule.text = "Модуль: Все модули (${all.size}) ▼"
+            btnProtocol.text = "Сканировать ${currentProfile.shortName} (${all.size})"
         } else {
             val m = all[selectedModuleIndex - 1]
             val hex = "0x${m.txId.toString(16).uppercase()}"
@@ -301,9 +308,31 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun showVehicleProfileDialog(prefs: android.content.SharedPreferences) {
+        if (isBusy) return
+        val profiles = VehicleProfiles.all
+        val items = Array(profiles.size) { idx ->
+            val p = profiles[idx]
+            "${p.name} (${p.years}) • ${p.modules.size} бл."
+        }
+        val currentIdx = profiles.indexOfFirst { it.id == currentProfile.id }.coerceAtLeast(0)
+        AlertDialog.Builder(this)
+            .setTitle("Выбор автомобиля")
+            .setSingleChoiceItems(items, currentIdx) { dialog, which ->
+                currentProfile = profiles[which]
+                selectedModuleIndex = 0
+                prefs.edit().putString(KEY_VEHICLE_PROFILE, currentProfile.id).apply()
+                updateProfileAndModuleUi()
+                log("Выбран профиль авто: ${currentProfile.name} (${currentProfile.modules.size} модулей)")
+                dialog.dismiss()
+            }
+            .setNegativeButton("Отмена", null)
+            .show()
+    }
+
     private fun showTargetModuleDialog() {
         if (isBusy) return
-        val all = UcdsProtocol.DEFAULT_FORD_MODULES
+        val all = currentProfile.modules
         val items = Array(all.size + 1) { idx ->
             if (idx == 0) {
                 "Все модули (${all.size})"
@@ -315,10 +344,10 @@ class MainActivity : Activity() {
             }
         }
         AlertDialog.Builder(this)
-            .setTitle("Выбор блока для диагностики")
+            .setTitle("Модули: ${currentProfile.shortName}")
             .setSingleChoiceItems(items, selectedModuleIndex) { dialog, which ->
                 selectedModuleIndex = which
-                updateTargetModuleUi()
+                updateProfileAndModuleUi()
                 log("Целевой блок: ${items[which]}")
                 dialog.dismiss()
             }
@@ -333,19 +362,19 @@ class MainActivity : Activity() {
     ): LinearLayout {
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(24, 24, 24, 20)
+            setPadding(24, 20, 24, 18)
             setBackgroundColor(Color.parseColor("#121212"))
         }
 
         val headerRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(4, 0, 4, 12)
+            setPadding(4, 0, 4, 10)
         }
 
         val header = TextView(this).apply {
             text = "UCDS Diag PRO"
-            textSize = 22f
+            textSize = 21f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.parseColor("#4FC3F7"))
         }
@@ -353,7 +382,7 @@ class MainActivity : Activity() {
         tvModeBadge = TextView(this).apply {
             textSize = 12f
             setTypeface(null, Typeface.BOLD)
-            setPadding(16, 8, 16, 8)
+            setPadding(16, 7, 16, 7)
         }
 
         headerRow.addView(header, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
@@ -361,14 +390,14 @@ class MainActivity : Activity() {
 
         val switchesCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = roundedBg("#1E1E1E", 20f, "#2C2C2C")
-            setPadding(22, 12, 22, 12)
+            background = roundedBg("#1E1E1E", 18f, "#2C2C2C")
+            setPadding(20, 10, 20, 10)
         }
 
         swDemoMode = Switch(this).apply {
             textSize = 14f
             isChecked = demoModeEnabled
-            setPadding(0, 6, 0, 10)
+            setPadding(0, 4, 0, 8)
             applySwitchStyle(this, "Демо-режим (без OTG)", "#00E676")
             setOnCheckedChangeListener { _, isChecked ->
                 prefs.edit().putBoolean(KEY_DEMO_MODE, isChecked).apply()
@@ -381,7 +410,7 @@ class MainActivity : Activity() {
         swAutoUpdate = Switch(this).apply {
             textSize = 14f
             isChecked = autoUpdateEnabled
-            setPadding(0, 6, 0, 6)
+            setPadding(0, 4, 0, 4)
             applySwitchStyle(this, "Автообновление APK", "#4FC3F7")
             setOnCheckedChangeListener { _, isChecked ->
                 prefs.edit().putBoolean(KEY_AUTO_UPDATE, isChecked).apply()
@@ -394,43 +423,53 @@ class MainActivity : Activity() {
         switchesCard.addView(swDemoMode)
         switchesCard.addView(swAutoUpdate)
 
+        btnVehicleProfile = Button(this).apply {
+            textSize = 13.5f
+            isAllCaps = false
+            setTextColor(Color.parseColor("#A5D6A7"))
+            setTypeface(null, Typeface.BOLD)
+            background = roundedBg("#162820", 16f, "#2E7D32")
+            setPadding(16, 14, 16, 14)
+            setOnClickListener { showVehicleProfileDialog(prefs) }
+        }
+
         btnTargetModule = Button(this).apply {
-            textSize = 14f
+            textSize = 13.5f
             isAllCaps = false
             setTextColor(Color.parseColor("#81D4FA"))
             setTypeface(null, Typeface.BOLD)
-            background = roundedBg("#1B263B", 18f, "#37474F")
-            setPadding(18, 16, 18, 16)
+            background = roundedBg("#1B263B", 16f, "#37474F")
+            setPadding(16, 14, 16, 14)
             setOnClickListener { showTargetModuleDialog() }
         }
 
-        btnProtocol = styledButton("Сканировать модули и DTC", "#1976D2", 16f) {
+        btnProtocol = styledButton("Сканировать модули и DTC", "#1976D2", 15f) {
             if (swDemoMode.isChecked) runDemoProtocol() else scanUsb(runProtocolTest = true)
         }
 
-        updateTargetModuleUi()
+        updateProfileAndModuleUi()
 
-        btnLiveData = styledButton("Датчики", "#00796B", 14f) {
+        btnLiveData = styledButton("Датчики", "#00796B", 13.5f) {
             openLiveDataScreen()
         }
 
-        btnHexConsole = styledButton("HEX", "#E65100", 14f) {
+        btnHexConsole = styledButton("HEX", "#E65100", 13.5f) {
             openHexConsoleScreen()
         }
 
-        btnDtcLookup = styledButton("Справочник", "#0277BD", 14f) {
+        btnDtcLookup = styledButton("Справочник", "#0277BD", 13.5f) {
             openDtcLookupScreen()
         }
 
-        btnConfig = styledButton("Конфиг FF2", "#00838F", 13f) {
+        btnConfig = styledButton("Конфиг", "#00838F", 13.5f) {
             openConfigScreen()
         }
 
-        btnFlash = styledButton("Прошивка", "#6A1B9A", 13f) {
+        btnFlash = styledButton("Прошивка", "#6A1B9A", 13.5f) {
             openFlashScreen()
         }
 
-        btnClearDtc = styledButton("Сброс DTC", "#C62828", 13f) {
+        btnClearDtc = styledButton("Сброс DTC", "#C62828", 13.5f) {
             confirmAndClearDtc()
         }
 
@@ -449,65 +488,65 @@ class MainActivity : Activity() {
         val rowTools = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             addView(btnLiveData, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                setMargins(0, 0, 6, 0)
+                setMargins(0, 0, 5, 0)
             })
             addView(btnHexConsole, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                setMargins(6, 0, 6, 0)
+                setMargins(5, 0, 5, 0)
             })
             addView(btnDtcLookup, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                setMargins(6, 0, 0, 0)
+                setMargins(5, 0, 0, 0)
             })
         }
 
         val rowActions1 = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             addView(btnConfig, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                setMargins(0, 0, 6, 0)
+                setMargins(0, 0, 5, 0)
             })
             addView(btnFlash, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                setMargins(6, 0, 6, 0)
+                setMargins(5, 0, 5, 0)
             })
             addView(btnClearDtc, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                setMargins(6, 0, 0, 0)
+                setMargins(5, 0, 0, 0)
             })
         }
 
         val rowActions2 = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             addView(btnScan, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                setMargins(0, 0, 6, 0)
+                setMargins(0, 0, 5, 0)
             })
             addView(btnSaveReport, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                setMargins(6, 0, 6, 0)
+                setMargins(5, 0, 5, 0)
             })
             addView(btnCheckUpdate, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                setMargins(6, 0, 0, 0)
+                setMargins(5, 0, 0, 0)
             })
         }
 
         val logLabel = TextView(this).apply {
             text = "ЖУРНАЛ ДИАГНОСТИКИ"
-            textSize = 12f
+            textSize = 11.5f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.parseColor("#78909C"))
-            setPadding(4, 12, 0, 6)
+            setPadding(4, 10, 0, 5)
         }
 
         logView = TextView(this).apply {
             text = if (demoModeEnabled) {
-                "[DEMO] Готов к работе без OTG-кабеля (10 модулей Focus 2).\nВыбери нужный блок или нажми «Сканировать».\n"
+                "[DEMO] Профиль: ${currentProfile.name} (${currentProfile.modules.size} модулей).\nВыбери авто/блок и нажми «Сканировать».\n"
             } else {
-                "[USB] Подключи адаптер UCDS через OTG.\n"
+                "[USB] Профиль: ${currentProfile.name}. Подключи адаптер через OTG.\n"
             }
-            textSize = 13f
+            textSize = 12.5f
             typeface = Typeface.MONOSPACE
             setTextColor(Color.parseColor("#C9D1D9"))
             setLineSpacing(5f, 1.0f)
         }
 
         logScroll = ScrollView(this).apply {
-            background = roundedBg("#0D1117", 18f, "#30363D")
-            setPadding(18, 14, 18, 14)
+            background = roundedBg("#0D1117", 16f, "#30363D")
+            setPadding(16, 12, 16, 12)
             addView(logView)
         }
 
@@ -515,27 +554,32 @@ class MainActivity : Activity() {
         layout.addView(switchesCard, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { setMargins(0, 0, 0, 10) })
+        ).apply { setMargins(0, 0, 0, 8) })
+
+        layout.addView(btnVehicleProfile, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { setMargins(0, 0, 0, 8) })
 
         layout.addView(btnTargetModule, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { setMargins(0, 0, 0, 10) })
+        ).apply { setMargins(0, 0, 0, 8) })
 
         layout.addView(btnProtocol, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { setMargins(0, 0, 0, 10) })
+        ).apply { setMargins(0, 0, 0, 8) })
 
         layout.addView(rowTools, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { setMargins(0, 0, 0, 10) })
+        ).apply { setMargins(0, 0, 0, 8) })
 
         layout.addView(rowActions1, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { setMargins(0, 0, 0, 10) })
+        ).apply { setMargins(0, 0, 0, 8) })
 
         layout.addView(rowActions2, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
@@ -550,6 +594,43 @@ class MainActivity : Activity() {
         ))
 
         return layout
+    }
+
+    // ==================== ЭКРАН КОНФИГУРАЦИИ ====================
+
+    private fun openConfigScreen() {
+        mainContainer.visibility = View.GONE
+        configContainer.visibility = View.VISIBLE
+        configScreen.onOpen()
+    }
+
+    private fun closeConfigScreen() {
+        configContainer.visibility = View.GONE
+        mainContainer.visibility = View.VISIBLE
+    }
+
+    @Suppress("DEPRECATION")
+    private fun pickConfigFile() {
+        if (isBusy) return
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+        }
+        try {
+            startActivityForResult(intent, REQ_PICK_CONFIG)
+        } catch (e: Exception) {
+            log("Не удалось открыть проводник: ${e.message}")
+        }
+    }
+
+    private fun checkUsbAdapterReady(): String? {
+        val device = usbManager.deviceList.values.firstOrNull {
+            it.vendorId == UCDS_VID && it.productId == UCDS_PID
+        } ?: return "Адаптер UCDS (0x0483:0x1234) не подключён."
+        if (!usbManager.hasPermission(device)) {
+            return "Нет разрешения USB. Нажми «Тест USB» в главном меню."
+        }
+        return null
     }
 
     // ==================== ЭКРАН ПРОШИВКИ / VBF & AS-BUILT ====================
@@ -645,48 +726,13 @@ class MainActivity : Activity() {
     private fun openFlashScreen() {
         mainContainer.visibility = View.GONE
         flashContainer.visibility = View.VISIBLE
-        val mode = if (swDemoMode.isChecked) "ДЕМО (эмулятор)" else "РЕАЛЬНЫЙ USB OTG"
-        tvFlashStatus.text = "Прошивка VBF / As-Built | Режим: $mode"
+        val mode = if (swDemoMode.isChecked) "ДЕМО" else "USB OTG"
+        tvFlashStatus.text = "Прошивка VBF | ${currentProfile.shortName} | $mode"
     }
 
     private fun closeFlashScreen() {
         flashContainer.visibility = View.GONE
         mainContainer.visibility = View.VISIBLE
-    }
-
-    private fun openConfigScreen() {
-        mainContainer.visibility = View.GONE
-        configContainer.visibility = View.VISIBLE
-        configScreen.onOpen()
-    }
-
-    private fun closeConfigScreen() {
-        configContainer.visibility = View.GONE
-        mainContainer.visibility = View.VISIBLE
-    }
-
-    @Suppress("DEPRECATION")
-    private fun pickConfigFile() {
-        if (isBusy) return
-        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-            addCategory(Intent.CATEGORY_OPENABLE)
-            type = "*/*"
-        }
-        try {
-            startActivityForResult(intent, REQ_PICK_CONFIG)
-        } catch (e: Exception) {
-            log("Не удалось открыть проводник: ${e.message}")
-        }
-    }
-
-    private fun checkUsbAdapterReady(): String? {
-        val device = usbManager.deviceList.values.firstOrNull {
-            it.vendorId == UCDS_VID && it.productId == UCDS_PID
-        } ?: return "Адаптер UCDS (0x0483:0x1234) не подключён."
-        if (!usbManager.hasPermission(device)) {
-            return "Нет разрешения USB. Нажми «Тест USB» в главном меню."
-        }
-        return null
     }
 
     private fun flashLog(msg: String) {
@@ -882,6 +928,7 @@ class MainActivity : Activity() {
                 val backupName = "UCDS_FlashBackup_$stamp.txt"
                 val backupContent = buildString {
                     appendLine("=== БЭКАП-МАНИФЕСТ ПРОШИВКИ UCDS ===")
+                    appendLine("Авто: ${currentProfile.name}")
                     appendLine("Файл: ${fw.fileName}")
                     appendLine("Формат: ${fw.format}")
                     appendLine("Размер: ${fw.totalBytes} Б")
@@ -903,11 +950,11 @@ class MainActivity : Activity() {
                 if (swDemoMode.isChecked) {
                     val ecu = fw.ecuAddressHex ?: "0x7E0"
                     runOnUiThread { flashLog("2. [DEMO] Переход в Programming Session (0x10 02) -> $ecu...") }
-                    Thread.sleep(250)
+                    Thread.sleep(220)
                     runOnUiThread { flashLog("   RX: 50 02 (Programming Session OK)") }
 
                     runOnUiThread { flashLog("3. [DEMO] Security Access (0x27 01 / 0x27 02)...") }
-                    Thread.sleep(250)
+                    Thread.sleep(220)
                     runOnUiThread { flashLog("   RX: 67 02 (Доступ к записи открыт)") }
 
                     for (b in fw.blocks) {
@@ -919,50 +966,26 @@ class MainActivity : Activity() {
                                 )
                             )
                         }
-                        Thread.sleep(220)
+                        Thread.sleep(200)
                         runOnUiThread {
                             flashLog("   TransferData (0x36) + Exit (0x37) -> OK (CRC16=0x%04X)".format(b.actualCrc16))
                         }
                     }
 
                     runOnUiThread { flashLog("5. [DEMO] CheckMemory (0x31) и сброс ECU (0x11 01) -> OK!") }
-                    Thread.sleep(200)
+                    Thread.sleep(180)
                     runOnUiThread { flashLog("[DEMO] Проверка записи завершена успешно.") }
                 } else {
-                    val device = usbManager.deviceList.values.firstOrNull {
-                        it.vendorId == UCDS_VID && it.productId == UCDS_PID
-                    }
-                    if (device == null) {
-                        runOnUiThread { flashLog("2. [USB] Адаптер UCDS (0x0483:0x1234) не подключён.") }
+                    val usbError = checkUsbAdapterReady()
+                    if (usbError != null) {
+                        runOnUiThread { flashLog("2. [USB] $usbError") }
                         return@Thread
                     }
-                    if (!usbManager.hasPermission(device)) {
-                        runOnUiThread { flashLog("2. [USB] Нет разрешения USB. Нажми «Тест USB» в главном меню.") }
-                        return@Thread
-                    }
-                    val conn = usbManager.openDevice(device)
-                    if (conn == null) {
-                        runOnUiThread { flashLog("2. [USB] Не удалось открыть USB-соединение.") }
-                        return@Thread
-                    }
-                    try {
-                        val ucds = UcdsProtocol(conn, device)
-                        if (!ucds.open()) {
-                            runOnUiThread { flashLog("2. [USB] Не удалось захватить USB-интерфейс.") }
-                            return@Thread
-                        }
-                        try {
-                            runOnUiThread { flashLog("2. [USB] Адаптер UCDS открыт и готов к обмену.") }
-                            runOnUiThread {
-                                flashLog(
-                                    "3. [ЗАЩИТА] Реальная отправка кадров 0x34/0x36 заблокирована до переноса алгоритма шифрования 05 CA в UcdsProtocol.kt."
-                                )
-                            }
-                        } finally {
-                            ucds.close()
-                        }
-                    } finally {
-                        conn.close()
+                    runOnUiThread {
+                        flashLog("2. [USB] Адаптер UCDS обнаружен и готов.")
+                        flashLog(
+                            "3. [ЗАЩИТА] Реальная отправка кадров 0x34/0x36 заблокирована до переноса шифрования 05 CA в UcdsProtocol.kt."
+                        )
                     }
                 }
             } catch (e: Exception) {
@@ -990,7 +1013,7 @@ class MainActivity : Activity() {
         }
 
         val title = TextView(this).apply {
-            text = "Справочник DTC (Ford Focus 2)"
+            text = "Справочник DTC (Ford / OBD-II)"
             textSize = 18f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.parseColor("#4FC3F7"))
@@ -998,7 +1021,7 @@ class MainActivity : Activity() {
         }
 
         etDtcSearch = EditText(this).apply {
-            hint = "Код (P0420, U1900) или слово (АКПП, ABS)..."
+            hint = "Код (P0420, U1900, P0902) или слово (АКПП, AWD)..."
             setHintTextColor(Color.parseColor("#607D8B"))
             setTextColor(Color.WHITE)
             textSize = 15f
@@ -1284,6 +1307,7 @@ class MainActivity : Activity() {
         val dumpText = buildString {
             appendLine("=== RAW HEX DUMP UCDS ===")
             appendLine("Дата: $humanDate")
+            appendLine("Авто: ${currentProfile.name}")
             appendLine("Режим: $mode")
             appendLine("=========================")
             appendLine()
@@ -1403,6 +1427,7 @@ class MainActivity : Activity() {
         val reportText = buildString {
             appendLine("=== ОТЧЁТ ДИАГНОСТИКИ UCDS ===")
             appendLine("Дата: $humanDate")
+            appendLine("Авто: ${currentProfile.name}")
             appendLine("Режим: $mode")
             appendLine("==============================")
             appendLine()
@@ -1419,7 +1444,7 @@ class MainActivity : Activity() {
         val scopeLabel = if (targets.size == 1) {
             "блоке 0x${targets[0].txId.toString(16).uppercase()} (${targets[0].name})"
         } else {
-            "всех ${targets.size} блоках"
+            "всех ${targets.size} блоках (${currentProfile.shortName})"
         }
         val modeLabel = if (swDemoMode.isChecked) "в ДЕМО-режиме" else "по USB OTG"
         AlertDialog.Builder(this)
@@ -1429,7 +1454,7 @@ class MainActivity : Activity() {
                 if (swDemoMode.isChecked) {
                     runDemoClearDtc(targets)
                 } else {
-                    logView.text = "--- Сброс DTC (USB) ---\nДля реального сброса Service 0x14 нужен зашифрованный TX-кадр текущей сессии (снимем из USB-дампа).\n"
+                    logView.text = "--- Сброс DTC (USB) ---\nДля реального сброса Service 0x14 нужен кодировщик 05 CA или ELM327.\n"
                 }
             }
             .setNegativeButton("Отмена", null)
@@ -1440,10 +1465,11 @@ class MainActivity : Activity() {
         isBusy = true
         setControlsEnabled(false)
         logView.text = ""
+        val profile = currentProfile
 
         Thread {
             try {
-                UcdsEmulator.clearDemoDtc(targets) { msg ->
+                UcdsEmulator.clearDemoDtc(profile, targets) { msg ->
                     runOnUiThread { log(msg) }
                 }
             } finally {
@@ -1550,8 +1576,8 @@ class MainActivity : Activity() {
     private fun openLiveDataScreen() {
         mainContainer.visibility = View.GONE
         liveContainer.visibility = View.VISIBLE
-        val mode = if (swDemoMode.isChecked) "ДЕМО (без OTG)" else "USB OTG"
-        tvLiveStatus.text = "Режим: $mode | Готов к запуску"
+        val mode = if (swDemoMode.isChecked) "ДЕМО" else "USB OTG"
+        tvLiveStatus.text = "${currentProfile.shortName} | Режим: $mode | Готов к запуску"
     }
 
     private fun closeLiveDataScreen() {
@@ -1562,13 +1588,13 @@ class MainActivity : Activity() {
 
     private fun startLivePolling() {
         if (!swDemoMode.isChecked) {
-            tvLiveStatus.text = "Режим USB: для PID-опроса нужен алгоритм 05 CA или дамп Data Logger"
+            tvLiveStatus.text = "Режим USB: для PID-опроса нужен кодировщик 05 CA или ELM327"
             return
         }
         isLivePolling = true
         btnLiveToggle.text = "Стоп"
         btnLiveToggle.background = roundedBg("#C62828", 20f)
-        tvLiveStatus.text = "Режим: ДЕМО | Опрос активен (2 Гц)..."
+        tvLiveStatus.text = "${currentProfile.shortName} | ДЕМО | Опрос активен (2 Гц)..."
 
         Thread {
             var tick = 0
@@ -1593,8 +1619,8 @@ class MainActivity : Activity() {
         isLivePolling = false
         btnLiveToggle.text = "Старт опроса датчиков"
         btnLiveToggle.background = roundedBg("#00796B", 20f)
-        val mode = if (swDemoMode.isChecked) "ДЕМО (без OTG)" else "USB OTG"
-        tvLiveStatus.text = "Режим: $mode | Остановлено"
+        val mode = if (swDemoMode.isChecked) "ДЕМО" else "USB OTG"
+        tvLiveStatus.text = "${currentProfile.shortName} | Режим: $mode | Остановлено"
     }
 
     override fun onDestroy() {
@@ -1609,6 +1635,7 @@ class MainActivity : Activity() {
     }
 
     private fun setControlsEnabled(enabled: Boolean) {
+        btnVehicleProfile.isEnabled = enabled
         btnTargetModule.isEnabled = enabled
         btnScan.isEnabled = enabled
         btnProtocol.isEnabled = enabled
@@ -1623,7 +1650,7 @@ class MainActivity : Activity() {
     }
 
     private fun printDtcSummary(reports: List<ModuleDtcReport>) {
-        log("\n=== СВОДКА DTC ===")
+        log("\n=== СВОДКА DTC (${currentProfile.shortName}) ===")
         for (rep in reports) {
             if (rep.dtcCodes.isNotEmpty()) {
                 log("${rep.moduleIdHex} (${rep.moduleName}):")
@@ -1644,6 +1671,7 @@ class MainActivity : Activity() {
 
     private fun runDemoProtocol() {
         if (isBusy) return
+        val profile = currentProfile
         val targets = getSelectedTargets()
         isBusy = true
         setControlsEnabled(false)
@@ -1651,7 +1679,7 @@ class MainActivity : Activity() {
 
         Thread {
             try {
-                val reports = UcdsEmulator.runDemoScan(targets) { msg ->
+                val reports = UcdsEmulator.runDemoScan(profile, targets) { msg ->
                     runOnUiThread { log(msg) }
                 }
                 runOnUiThread { printDtcSummary(reports) }
@@ -1818,10 +1846,11 @@ class MainActivity : Activity() {
             return
         }
 
+        val profile = currentProfile
         val targets = getSelectedTargets()
         isBusy = true
         setControlsEnabled(false)
-        log("Запускаю протокол UCDS (блоков: ${targets.size})...")
+        log("Запускаю протокол UCDS (${profile.name}, блоков: ${targets.size})...")
 
         Thread {
             try {

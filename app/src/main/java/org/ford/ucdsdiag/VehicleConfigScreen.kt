@@ -18,8 +18,9 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-class Focus2ConfigScreen(
+class VehicleConfigScreen(
     private val activity: Activity,
+    private val getProfile: () -> VehicleProfile,
     private val isDemoMode: () -> Boolean,
     private val onBack: () -> Unit,
     private val onPickFile: () -> Unit,
@@ -35,12 +36,14 @@ class Focus2ConfigScreen(
     private lateinit var btnSave: Button
     private lateinit var btnReset: Button
     private lateinit var btnApply: Button
+    private lateinit var optionsHost: LinearLayout
     private lateinit var tvLog: TextView
     private lateinit var bodyScroll: ScrollView
 
     private val optionSwitches = LinkedHashMap<String, Switch>()
-    private var baselineState: MutableMap<String, Boolean> = Focus2ConfigManager.defaultState()
-    private var currentState: MutableMap<String, Boolean> = Focus2ConfigManager.defaultState()
+    private var loadedProfileId: String = ""
+    private var baselineState: MutableMap<String, Boolean> = LinkedHashMap()
+    private var currentState: MutableMap<String, Boolean> = LinkedHashMap()
     private var isUpdatingUi = false
 
     @Volatile
@@ -48,12 +51,16 @@ class Focus2ConfigScreen(
 
     init {
         rootView = buildLayout()
-        refreshAllUi()
+        loadProfileUi(getProfile())
     }
 
     fun onOpen() {
-        val mode = if (isDemoMode()) "ДЕМО (эмулятор)" else "РЕАЛЬНЫЙ USB OTG"
-        tvStatus.text = "Конфигурация Focus 2 (CCC) | $mode"
+        val profile = getProfile()
+        val mode = if (isDemoMode()) "ДЕМО" else "USB OTG"
+        tvStatus.text = "Конфиг: ${profile.name} | $mode"
+        if (loadedProfileId != profile.id) {
+            loadProfileUi(profile)
+        }
     }
 
     private fun roundedBg(colorHex: String, radiusDp: Float = 16f, strokeHex: String? = null): GradientDrawable {
@@ -104,7 +111,7 @@ class Focus2ConfigScreen(
         }
 
         tvStatus = TextView(activity).apply {
-            text = "Конфигурация Focus 2 (CCC)"
+            text = "Конфигурация (CCC / As-Built)"
             textSize = 15f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.parseColor("#4FC3F7"))
@@ -143,7 +150,7 @@ class Focus2ConfigScreen(
             })
         }
 
-        btnApply = styledButton("Бэкап и запись в блоки (GEM / IPC)", "#00796B", 14f) {
+        btnApply = styledButton("Бэкап и запись в блоки (BCM / IPC)", "#00796B", 14f) {
             confirmAndApplyConfig()
         }
 
@@ -152,7 +159,88 @@ class Focus2ConfigScreen(
             setPadding(0, 6, 0, 12)
         }
 
+        optionsHost = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+
+        val logHeader = TextView(activity).apply {
+            text = "ЖУРНАЛ КОНФИГУРАЦИИ"
+            textSize = 12f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor("#78909C"))
+            setPadding(4, 16, 0, 6)
+        }
+
+        tvLog = TextView(activity).apply {
+            text = ""
+            textSize = 12.5f
+            typeface = Typeface.MONOSPACE
+            setTextColor(Color.parseColor("#C9D1D9"))
+            setLineSpacing(5f, 1.0f)
+            background = roundedBg("#0D1117", 16f, "#30363D")
+            setPadding(16, 14, 16, 14)
+        }
+
+        contentList.addView(optionsHost)
+        contentList.addView(logHeader)
+        contentList.addView(tvLog)
+
+        bodyScroll = ScrollView(activity).apply {
+            addView(contentList)
+        }
+
+        layout.addView(btnBack)
+        layout.addView(tvStatus)
+        layout.addView(tvHexPreview, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { setMargins(0, 0, 0, 8) })
+        layout.addView(rowFile, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { setMargins(0, 0, 0, 8) })
+        layout.addView(btnApply, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { setMargins(0, 0, 0, 6) })
+        layout.addView(bodyScroll, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            0,
+            1f
+        ))
+
+        return layout
+    }
+
+    private fun loadProfileUi(profile: VehicleProfile) {
+        loadedProfileId = profile.id
+        baselineState = VehicleConfigManager.defaultState(profile.id)
+        currentState = VehicleConfigManager.defaultState(profile.id)
+        optionSwitches.clear()
+        optionsHost.removeAllViews()
+
+        val allOptions = VehicleConfigManager.optionsForProfile(profile.id)
+        if (!profile.supportsAsBuilt || allOptions.isEmpty()) {
+            val infoCard = TextView(activity).apply {
+                text = "Профиль «${profile.name}» работает по стандартному протоколу OBD-II (диагностика ошибок и Live Data).\n\nРедактор As-Built / CCC доступен для профилей Ford (выбери модель Ford на главном экране)."
+                textSize = 13.5f
+                setTextColor(Color.parseColor("#B0BEC5"))
+                setLineSpacing(6f, 1.0f)
+                background = roundedBg("#1E1E1E", 18f, "#37474F")
+                setPadding(20, 18, 20, 18)
+            }
+            optionsHost.addView(infoCard)
+            tvHexPreview.text = "Режим OBD-II: редактирование As-Built не требуется."
+            setButtonsEnabled(false)
+            tvLog.text = "Активен универсальный профиль OBD-II.\n"
+            return
+        }
+
+        setButtonsEnabled(true)
         for (group in ConfigBlockGroup.values()) {
+            val groupOpts = allOptions.filter { it.group == group }
+            if (groupOpts.isEmpty()) continue
+
             val sectionTitle = TextView(activity).apply {
                 text = group.blockTitle
                 textSize = 13f
@@ -160,7 +248,7 @@ class Focus2ConfigScreen(
                 setTextColor(Color.parseColor("#81D4FA"))
                 setPadding(4, 14, 4, 8)
             }
-            contentList.addView(sectionTitle)
+            optionsHost.addView(sectionTitle)
 
             val card = LinearLayout(activity).apply {
                 orientation = LinearLayout.VERTICAL
@@ -168,7 +256,6 @@ class Focus2ConfigScreen(
                 setPadding(18, 10, 18, 10)
             }
 
-            val groupOpts = Focus2ConfigManager.options.filter { it.group == group }
             for ((idx, opt) in groupOpts.withIndex()) {
                 val itemBox = LinearLayout(activity).apply {
                     orientation = LinearLayout.VERTICAL
@@ -212,55 +299,11 @@ class Focus2ConfigScreen(
                 }
             }
 
-            contentList.addView(card)
+            optionsHost.addView(card)
         }
 
-        val logHeader = TextView(activity).apply {
-            text = "ЖУРНАЛ КОНФИГУРАЦИИ"
-            textSize = 12f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(Color.parseColor("#78909C"))
-            setPadding(4, 16, 0, 6)
-        }
-
-        tvLog = TextView(activity).apply {
-            text = "Профиль по умолчанию: Focus 2 Restyling.\nВключай нужные опции, сохраняй .ab или проверяй запись.\n"
-            textSize = 12.5f
-            typeface = Typeface.MONOSPACE
-            setTextColor(Color.parseColor("#C9D1D9"))
-            setLineSpacing(5f, 1.0f)
-            background = roundedBg("#0D1117", 16f, "#30363D")
-            setPadding(16, 14, 16, 14)
-        }
-
-        contentList.addView(logHeader)
-        contentList.addView(tvLog)
-
-        bodyScroll = ScrollView(activity).apply {
-            addView(contentList)
-        }
-
-        layout.addView(btnBack)
-        layout.addView(tvStatus)
-        layout.addView(tvHexPreview, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { setMargins(0, 0, 0, 8) })
-        layout.addView(rowFile, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { setMargins(0, 0, 0, 8) })
-        layout.addView(btnApply, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { setMargins(0, 0, 0, 6) })
-        layout.addView(bodyScroll, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            0,
-            1f
-        ))
-
-        return layout
+        tvLog.text = "Загружен профиль: ${profile.name} (${allOptions.size} параметров).\n"
+        updatePreviewCard()
     }
 
     private fun appendLog(msg: String) {
@@ -269,8 +312,9 @@ class Focus2ConfigScreen(
     }
 
     private fun refreshAllUi() {
+        val profile = getProfile()
         isUpdatingUi = true
-        for (opt in Focus2ConfigManager.options) {
+        for (opt in VehicleConfigManager.optionsForProfile(profile.id)) {
             optionSwitches[opt.id]?.let { sw ->
                 sw.isChecked = currentState[opt.id] == true
                 applySwitchTint(sw)
@@ -281,11 +325,13 @@ class Focus2ConfigScreen(
     }
 
     private fun updatePreviewCard() {
-        val gem = Focus2ConfigManager.buildAsBuiltLine(ConfigBlockGroup.GEM_BCM, currentState)
-        val ipc = Focus2ConfigManager.buildAsBuiltLine(ConfigBlockGroup.IPC_HEC, currentState)
-        val diffCount = Focus2ConfigManager.diffOptions(baselineState, currentState).size
+        val profile = getProfile()
+        if (!profile.supportsAsBuilt) return
+        val bcm = VehicleConfigManager.buildAsBuiltLine(profile.id, ConfigBlockGroup.BCM, currentState)
+        val ipc = VehicleConfigManager.buildAsBuiltLine(profile.id, ConfigBlockGroup.IPC, currentState)
+        val diffCount = VehicleConfigManager.diffOptions(profile.id, baselineState, currentState).size
         tvHexPreview.text = buildString {
-            appendLine("GEM  ${gem.formatted()}")
+            appendLine("BCM  ${bcm.formatted()}")
             appendLine("IPC  ${ipc.formatted()}")
             append("Изменено параметров: $diffCount")
         }
@@ -299,7 +345,8 @@ class Focus2ConfigScreen(
     }
 
     fun handlePickedUri(uri: Uri) {
-        if (isBusy) return
+        val profile = getProfile()
+        if (isBusy || !profile.supportsAsBuilt) return
         isBusy = true
         setButtonsEnabled(false)
         appendLog("Загружаю файл конфигурации...")
@@ -315,7 +362,7 @@ class Focus2ConfigScreen(
                     String(bytes, Charsets.UTF_8)
                 } ?: throw IllegalStateException("Не удалось прочитать файл")
 
-                val (parsedState, matchedBlocks) = Focus2ConfigManager.parseAsBuiltText(text)
+                val (parsedState, matchedBlocks) = VehicleConfigManager.parseAsBuiltText(profile.id, text)
                 activity.runOnUiThread {
                     if (matchedBlocks == 0) {
                         appendLog("[!] В файле $fileName не найдены строки 726-01-01 / 720-01-01.")
@@ -338,16 +385,13 @@ class Focus2ConfigScreen(
     }
 
     private fun exportCurrentConfig() {
-        if (isBusy) return
+        val profile = getProfile()
+        if (isBusy || !profile.supportsAsBuilt) return
         val stamp = SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.US).format(Date())
-        val fileName = "UCDS_Focus2_Config_$stamp.ab"
-        val xml = Focus2ConfigManager.exportAsBuiltXml(currentState)
+        val fileName = "UCDS_${profile.id}_$stamp.ab"
+        val xml = VehicleConfigManager.exportAsBuiltXml(profile, currentState)
         val saved = onSaveToDownloads(fileName, xml)
-        if (saved != null) {
-            appendLog("Конфигурация сохранена: $saved")
-        } else {
-            appendLog("Ошибка сохранения файла конфигурации.")
-        }
+        appendLog(if (saved != null) "Конфигурация сохранена: $saved" else "Ошибка сохранения файла.")
     }
 
     private fun resetToBaseline() {
@@ -358,62 +402,64 @@ class Focus2ConfigScreen(
     }
 
     private fun confirmAndApplyConfig() {
-        if (isBusy) return
-        val diffs = Focus2ConfigManager.diffOptions(baselineState, currentState)
+        val profile = getProfile()
+        if (isBusy || !profile.supportsAsBuilt) return
+        val diffs = VehicleConfigManager.diffOptions(profile.id, baselineState, currentState)
         if (diffs.isEmpty()) {
             appendLog("Нет изменённых параметров — сначала переключи нужные опции.")
             return
         }
 
         val diffText = diffs.joinToString("\n") { (opt, oldVal, newVal) ->
-            val fromStr = if (oldVal) "ВКЛ" else "ВЫКЛ"
-            val toStr = if (newVal) "ВКЛ" else "ВЫКЛ"
-            "• ${opt.title}: $fromStr → $toStr"
+            "• ${opt.title}: ${if (oldVal) "ВКЛ" else "ВЫКЛ"} → ${if (newVal) "ВКЛ" else "ВЫКЛ"}"
         }
         val modeLabel = if (isDemoMode()) "ДЕМО (симуляция)" else "USB OTG (предпроверка)"
 
         AlertDialog.Builder(activity)
-            .setTitle("Запись конфигурации ($modeLabel)")
+            .setTitle("Запись конфигурации (${profile.shortName})")
             .setMessage(
-                "Будут применены изменения (${diffs.size}):\n\n$diffText\n\n" +
+                "Режим: $modeLabel\nИзменений: ${diffs.size}\n\n$diffText\n\n" +
                     "Перед записью в Загрузки сохранится бэкап исходного .ab. Продолжить?"
             )
             .setPositiveButton("Записать") { _, _ ->
-                runApplySequence(diffs)
+                runApplySequence(profile, diffs)
             }
             .setNegativeButton("Отмена", null)
             .show()
     }
 
-    private fun runApplySequence(diffs: List<Triple<Focus2ConfigOption, Boolean, Boolean>>) {
+    private fun runApplySequence(
+        profile: VehicleProfile,
+        diffs: List<Triple<VehicleConfigOption, Boolean, Boolean>>
+    ) {
         isBusy = true
         setButtonsEnabled(false)
 
         Thread {
             try {
                 val stamp = SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.US).format(Date())
-                val backupName = "UCDS_Focus2_Backup_$stamp.ab"
-                val backupXml = Focus2ConfigManager.exportAsBuiltXml(baselineState, "Focus2_Original_Backup")
+                val backupName = "UCDS_${profile.id}_Backup_$stamp.ab"
+                val backupXml = VehicleConfigManager.exportAsBuiltXml(profile, baselineState, "Original_Backup")
                 val backupPath = onSaveToDownloads(backupName, backupXml)
 
                 val affectedGroups = diffs.map { it.first.group }.distinct()
                 activity.runOnUiThread {
-                    appendLog("\n--- Применение конфигурации (${diffs.size} изм.) ---")
+                    appendLog("\n--- Применение (${profile.shortName}, ${diffs.size} изм.) ---")
                     appendLog("1. Бэкап исходного профиля: ${backupPath ?: "ошибка"}")
                 }
 
                 if (isDemoMode()) {
                     for (group in affectedGroups) {
-                        val line = Focus2ConfigManager.buildAsBuiltLine(group, currentState)
+                        val line = VehicleConfigManager.buildAsBuiltLine(profile.id, group, currentState)
                         val hexId = "0x${group.moduleId.toString(16).uppercase()}"
                         activity.runOnUiThread {
                             appendLog("2. [DEMO] Extended Session (0x10 03) -> $hexId...")
                         }
-                        Thread.sleep(220)
+                        Thread.sleep(200)
                         activity.runOnUiThread {
                             appendLog("   WriteData (0x2E) ${line.formatted()} -> 6E (OK)")
                         }
-                        Thread.sleep(220)
+                        Thread.sleep(200)
                         activity.runOnUiThread {
                             appendLog("   Hard Reset (0x11 01) -> 51 01 ($hexId перезагружен)")
                         }
@@ -433,7 +479,7 @@ class Focus2ConfigScreen(
                     activity.runOnUiThread {
                         appendLog("2. [USB] Адаптер UCDS обнаружен и готов.")
                         appendLog(
-                            "3. [ЗАЩИТА] Реальная запись As-Built (0x2E) в GEM/IPC заблокирована до переноса шифрования 05 CA в UcdsProtocol.kt."
+                            "3. [ЗАЩИТА] Реальная запись As-Built (0x2E) заблокирована до переноса шифрования 05 CA в UcdsProtocol.kt."
                         )
                     }
                 }
