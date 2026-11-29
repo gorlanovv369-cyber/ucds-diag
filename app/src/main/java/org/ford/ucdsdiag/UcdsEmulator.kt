@@ -1,5 +1,6 @@
 package org.ford.ucdsdiag
 
+import java.util.Collections
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
@@ -73,23 +74,33 @@ object DtcDictionary {
         "C1306" to "Датчик угла поворота руля не откалиброван",
         "C1956" to "Ошибка цепи датчика угла поворота руля (SAS)",
 
-        // === Приборная панель (IPC), шина CAN и иммобилайзер (PATS) ===
+        // === IPC, CAN, BCM, Двери, SRS и Климат ===
         "U0100" to "Потеря связи с блоком управления двигателем (PCM)",
         "U0121" to "Потеря связи с блоком ABS/ESP",
         "U0140" to "Потеря связи с модулем кузова (GEM/BCM)",
         "U0155" to "Потеря связи с приборной панелью (IPC)",
+        "U0199" to "Потеря связи с дверным модулем водителя (DDM)",
+        "U0200" to "Потеря связи с дверным модулем пассажира (PDM)",
         "U1900" to "Ошибка шины CAN (частая причина — микротрещины пайки разъёма IPC)",
-        "B2575" to "DDM: цепь выключателя/подсветки управления зеркалами или дверью водителя",
-        "P20D9" to "DDM: внутренний статус цепи привода стеклоподъёмника/замка двери водителя",
         "U2023" to "Ошибка, полученная от внешнего узла по шине CAN",
         "U2510" to "Неверные данные шины CAN для иммобилайзера (PATS)",
+        "B1262" to "HVAC: неисправность цепи сервопривода заслонки обдува лобового стекла",
+        "B1263" to "HVAC: неисправность цепи сервопривода направления потока воздуха",
         "B1317" to "Высокое напряжение аккумулятора",
         "B1318" to "Низкое напряжение аккумулятора",
+        "B1342" to "Внутренняя неисправность электронного блока (ECU)",
         "B1600" to "Нет сигнала от чипа ключа зажигания (PATS)",
         "B1601" to "Незапрограммированный ключ зажигания (PATS)",
         "B1602" to "Частично прочитан код ключа зажигания (PATS)",
+        "B1676" to "Напряжение питания модуля вне допустимого диапазона",
         "B1681" to "Нет сигнала от антенны иммобилайзера (PATS)",
-        "B2139" to "Несовпадение синхронизации данных PATS (PCM <-> IPC)"
+        "B1869" to "RCM/SRS: неисправность цепи контрольной лампы подушек безопасности",
+        "B1932" to "RCM/SRS: высокое сопротивление цепи подушки безопасности водителя",
+        "B2139" to "Несовпадение синхронизации данных PATS (PCM <-> IPC)",
+        "B2290" to "RCM/SRS: неисправность системы определения присутствия пассажира",
+        "B2477" to "Ошибка конфигурации модуля (требуется инициализация/As-Built)",
+        "B2575" to "DDM: цепь выключателя/подсветки управления зеркалами или дверью водителя",
+        "P20D9" to "DDM: внутренний статус цепи привода стеклоподъёмника/замка двери водителя"
     )
 
     fun describe(code: String): String {
@@ -109,25 +120,34 @@ object DtcDictionary {
 }
 
 object UcdsEmulator {
-    @Volatile
-    private var demoDtcsCleared = false
+    private val clearedModuleIds = Collections.synchronizedSet(mutableSetOf<Int>())
+
+    private val demoDtcByTxId = mapOf(
+        0x7E0 to Pair(listOf("P0420", "P2119"), "22 0A 07 E8 08 06 58 02 04 20 21 19 00"),
+        0x7E1 to Pair(listOf("P0741"), "22 0A 07 E9 08 04 58 01 07 41 00 00 00"),
+        0x760 to Pair(listOf("C1288"), "22 0A 07 68 08 04 58 01 52 88 00 00 00"),
+        0x720 to Pair(listOf("U1900", "B1318"), "22 0A 07 28 08 06 58 02 D9 00 93 18 00"),
+        0x726 to Pair(listOf("U0155"), "22 0A 07 2E 08 04 58 01 C1 55 00 00 00"),
+        0x741 to Pair(listOf("B2575", "P20D9"), "22 0A 07 49 08 10 08 58 02 A5 75 20 D9"),
+        0x742 to Pair(listOf("B1262"), "22 0A 07 4A 08 04 58 01 92 62 00 00 00")
+    )
 
     fun sendDemoHex(hexClean: String, isCtrl: Boolean): String {
         val upper = hexClean.uppercase()
         Thread.sleep(120)
         return if (isCtrl) {
             when (upper) {
-                "050E" -> "20 00 (Pong OK)"
-                "0509" -> "02 07 00 (FW v2.7.0)"
-                "0515" -> "DE M0 20 26 (Serial Demo)"
-                else -> "20 00 (DEMO CTRL ACK)"
+                "050E" -> "06 (Pong OK)"
+                "0509" -> "07 05 03 01 (FW v7.5.3.1)"
+                "0515" -> "4A 1B EF 5A ... (Serial Demo)"
+                else -> "20 (DEMO CTRL ACK)"
             }
         } else {
             when {
                 upper.startsWith("050B") -> "14 (HS-CAN Filter OK)"
                 upper.startsWith("050C") -> "14 (MS-CAN Filter OK)"
-                upper.startsWith("05CA") -> "05 00 00 07 49 02 58 00"
-                else -> "05 00 00 07 E8 03 7F 00 11 (DEMO CAN)"
+                upper.startsWith("05CA") -> "22 0A 07 49 08 10 08 58 02 A5 75 20 D9"
+                else -> "14 (DEMO CAN ACK)"
             }
         }
     }
@@ -158,58 +178,64 @@ object UcdsEmulator {
         onLog("[DEMO] Тест адаптера завершён успешно.")
     }
 
-    fun clearDemoDtc(onLog: (String) -> Unit) {
-        onLog("--- [DEMO] Сброс ошибок DTC (Service 0x14) ---")
-        val modules = listOf(
-            "0x749 (MS-CAN Module 0x749)",
-            "0x720 (IPC Приборная панель)",
-            "0x7E0 (PCM Двигатель 1.6 АКПП)",
-            "0x760 (ABS)",
-            "0x726 (BCM Модуль кузова)"
-        )
-        for (mod in modules) {
-            onLog("Отправка 14 FF FF -> $mod")
-            Thread.sleep(250)
+    fun clearDemoDtc(
+        targets: List<CanModuleTarget> = UcdsProtocol.DEFAULT_FORD_MODULES,
+        onLog: (String) -> Unit
+    ) {
+        onLog("--- [DEMO] Сброс ошибок DTC (Service 0x14, блоков: ${targets.size}) ---")
+        for (target in targets) {
+            val txHex = "0x${target.txId.toString(16).uppercase()}"
+            onLog("Отправка 14 FF FF -> $txHex (${target.name},${target.bus})")
+            Thread.sleep(160)
+            clearedModuleIds.add(target.txId)
             onLog("  RX: 54 (OK — ошибки очищены)")
         }
-        demoDtcsCleared = true
-        onLog("[DEMO] Все ошибки DTC успешно сброшены!")
+        onLog("[DEMO] Сброс DTC завершён.")
     }
 
-    fun runDemoScan(onLog: (String) -> Unit): List<ModuleDtcReport> {
+    fun runDemoScan(
+        targets: List<CanModuleTarget> = UcdsProtocol.DEFAULT_FORD_MODULES,
+        onLog: (String) -> Unit
+    ): List<ModuleDtcReport> {
         onLog("[DEMO] Запуск протокола UCDS (Ford Focus 2)...")
-        Thread.sleep(250)
-        onLog("1. Ping (05 0E) -> 20 00")
-        onLog("2. Version (05 09) -> 02 07 00")
-        onLog("3. Serial (05 15) -> DE M0 20 26")
+        Thread.sleep(180)
+        onLog("1. Ping (05 0E) -> 06")
+        onLog("2. Version (05 09) -> 07 05 03 01")
+        onLog("3. Serial (05 15) -> 4A 1B EF 5A ...")
         onLog("4. Activation -> 20 (OK)")
         onLog("5. CAN-режим активирован (HS-CAN / MS-CAN)")
-        Thread.sleep(250)
+        Thread.sleep(180)
 
-        val demoResults = if (demoDtcsCleared) {
-            listOf(
-                ModuleDtcReport("0x749", "MS-CAN Module 0x749", CanBusType.MS_CAN, emptyList(), listOf("05 00 00 07 49 02 58 00"), "Ошибок нет"),
-                ModuleDtcReport("0x720", "IPC (Приборная панель)", CanBusType.MS_CAN, emptyList(), listOf("05 00 00 07 20 02 58 00"), "Ошибок нет"),
-                ModuleDtcReport("0x7E0", "PCM (Двигатель 1.6 АКПП)", CanBusType.HS_CAN, emptyList(), listOf("05 00 00 07 E8 02 58 00"), "Ошибок нет"),
-                ModuleDtcReport("0x760", "ABS", CanBusType.HS_CAN, emptyList(), listOf("05 00 00 07 68 02 58 00"), "Ошибок нет"),
-                ModuleDtcReport("0x726", "BCM (Модуль кузова)", CanBusType.HS_CAN, emptyList(), listOf("05 00 00 07 2E 02 58 00"), "Ошибок нет")
-            )
-        } else {
-            listOf(
-                ModuleDtcReport("0x749", "MS-CAN Module 0x749", CanBusType.MS_CAN, emptyList(), listOf("05 00 00 07 49 02 58 00"), "Ошибок нет"),
-                ModuleDtcReport("0x720", "IPC (Приборная панель)", CanBusType.MS_CAN, listOf("U1900", "B1318"), listOf("05 00 00 07 20 06 58 02 D9 00 93 18"), "Найдено DTC: 2"),
-                ModuleDtcReport("0x7E0", "PCM (Двигатель 1.6 АКПП)", CanBusType.HS_CAN, listOf("P0420", "P2119"), listOf("05 00 00 07 E8 06 58 02 04 20 21 19"), "Найдено DTC: 2"),
-                ModuleDtcReport("0x760", "ABS", CanBusType.HS_CAN, listOf("C1288"), listOf("05 00 00 07 68 04 58 01 52 88"), "Найдено DTC: 1"),
-                ModuleDtcReport("0x726", "BCM (Модуль кузова)", CanBusType.HS_CAN, listOf("U0155"), listOf("05 00 00 07 2E 04 58 01 C1 55"), "Найдено DTC: 1")
+        onLog("--- Сканирование модулей (${targets.size}) ---")
+        val reports = mutableListOf<ModuleDtcReport>()
+
+        for (target in targets) {
+            val txHex = "0x${target.txId.toString(16).uppercase()}"
+            val rxHex = "0x${target.rxId.toString(16).uppercase()}"
+            onLog("Модуль $txHex -> RX$rxHex (${target.name},${target.bus})...")
+            Thread.sleep(180)
+
+            val rxHi = "%02X".format((target.rxId ushr 8) and 0xFF)
+            val rxLo = "%02X".format(target.rxId and 0xFF)
+            val cleanFrame = "22 0A $rxHi$rxLo 08 02 58 00 00 00 00 00 00"
+
+            val sample = if (target.txId in clearedModuleIds) null else demoDtcByTxId[target.txId]
+            val dtcs = sample?.first ?: emptyList()
+            val rawFrame = sample?.second ?: cleanFrame
+            val note = if (dtcs.isNotEmpty()) "Найдено DTC: ${dtcs.size}" else "Ошибок DTC нет"
+
+            onLog("  RX #1: $rawFrame")
+            reports.add(
+                ModuleDtcReport(
+                    moduleIdHex = txHex,
+                    moduleName = target.name,
+                    bus = target.bus,
+                    dtcCodes = dtcs,
+                    rawFrames = listOf(rawFrame),
+                    statusNote = note
+                )
             )
         }
-
-        onLog("--- Сканирование модулей (${demoResults.size}) ---")
-        for (rep in demoResults) {
-            onLog("Модуль ${rep.moduleIdHex} (${rep.moduleName}, ${rep.bus})...")
-            Thread.sleep(300)
-            onLog("  RX: ${rep.rawFrames.firstOrNull() ?: "-"}")
-        }
-        return demoResults
+        return reports
     }
 }

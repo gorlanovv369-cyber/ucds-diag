@@ -60,6 +60,7 @@ class MainActivity : Activity() {
 
     private lateinit var logScroll: ScrollView
     private lateinit var logView: TextView
+    private lateinit var btnTargetModule: Button
     private lateinit var btnScan: Button
     private lateinit var btnProtocol: Button
     private lateinit var btnClearDtc: Button
@@ -91,6 +92,9 @@ class MainActivity : Activity() {
     private lateinit var etDtcSearch: EditText
     private lateinit var tvDtcCount: TextView
     private lateinit var tvDtcResults: TextView
+
+    // 0 = Все модули, 1..N = конкретный блок из DEFAULT_FORD_MODULES
+    private var selectedModuleIndex = 0
 
     @Volatile
     private var isBusy = false
@@ -201,6 +205,55 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun getSelectedTargets(): List<CanModuleTarget> {
+        val all = UcdsProtocol.DEFAULT_FORD_MODULES
+        return if (selectedModuleIndex <= 0 || selectedModuleIndex > all.size) {
+            all
+        } else {
+            listOf(all[selectedModuleIndex - 1])
+        }
+    }
+
+    private fun updateTargetModuleUi() {
+        val all = UcdsProtocol.DEFAULT_FORD_MODULES
+        if (selectedModuleIndex <= 0 || selectedModuleIndex > all.size) {
+            btnTargetModule.text = "Целевой модуль: Все модули (${all.size}) ▼"
+            btnProtocol.text = "Сканировать модули и DTC (${all.size})"
+        } else {
+            val m = all[selectedModuleIndex - 1]
+            val hex = "0x${m.txId.toString(16).uppercase()}"
+            val busShort = if (m.bus == CanBusType.HS_CAN) "HS" else "MS"
+            val shortName = m.name.substringBefore(" ")
+            btnTargetModule.text = "Модуль: $hex — ${m.name} [$busShort] ▼"
+            btnProtocol.text = "Сканировать $hex ($shortName)"
+        }
+    }
+
+    private fun showTargetModuleDialog() {
+        if (isBusy) return
+        val all = UcdsProtocol.DEFAULT_FORD_MODULES
+        val items = Array(all.size + 1) { idx ->
+            if (idx == 0) {
+                "Все модули (${all.size})"
+            } else {
+                val m = all[idx - 1]
+                val hex = "0x${m.txId.toString(16).uppercase()}"
+                val busShort = if (m.bus == CanBusType.HS_CAN) "HS-CAN" else "MS-CAN"
+                "$hex — ${m.name} [$busShort]"
+            }
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Выбор блока для диагностики")
+            .setSingleChoiceItems(items, selectedModuleIndex) { dialog, which ->
+                selectedModuleIndex = which
+                updateTargetModuleUi()
+                log("Целевой блок: ${items[which]}")
+                dialog.dismiss()
+            }
+            .setNegativeButton("Отмена", null)
+            .show()
+    }
+
     private fun buildMainScreen(
         prefs: android.content.SharedPreferences,
         autoUpdateEnabled: Boolean,
@@ -253,9 +306,21 @@ class MainActivity : Activity() {
         switchesCard.addView(swDemoMode)
         switchesCard.addView(swAutoUpdate)
 
+        btnTargetModule = Button(this).apply {
+            textSize = 14f
+            isAllCaps = false
+            setTextColor(Color.parseColor("#81D4FA"))
+            setTypeface(null, Typeface.BOLD)
+            background = roundedBg("#1B263B", 18f, "#37474F")
+            setPadding(20, 18, 20, 18)
+            setOnClickListener { showTargetModuleDialog() }
+        }
+
         btnProtocol = styledButton("Сканировать модули и DTC", "#1976D2", 16f) {
             if (swDemoMode.isChecked) runDemoProtocol() else scanUsb(runProtocolTest = true)
         }
+
+        updateTargetModuleUi()
 
         btnLiveData = styledButton("Датчики", "#00796B", 14f) {
             openLiveDataScreen()
@@ -328,7 +393,7 @@ class MainActivity : Activity() {
 
         logView = TextView(this).apply {
             text = if (demoModeEnabled) {
-                "[DEMO] Готов к работе без OTG-кабеля.\nНажми «Сканировать модули и DTC».\n"
+                "[DEMO] Готов к работе без OTG-кабеля (10 модулей Focus 2).\nВыбери нужный блок или нажми «Сканировать».\n"
             } else {
                 "[USB] Подключи адаптер UCDS через OTG.\n"
             }
@@ -348,7 +413,12 @@ class MainActivity : Activity() {
         layout.addView(switchesCard, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { setMargins(0, 0, 0, 14) })
+        ).apply { setMargins(0, 0, 0, 10) })
+
+        layout.addView(btnTargetModule, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { setMargins(0, 0, 0, 10) })
 
         layout.addView(btnProtocol, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
@@ -535,9 +605,9 @@ class MainActivity : Activity() {
                 swHexCtrl.isChecked = true
                 etHexInput.setText("05 15")
             }
-            val p4 = styledButton("HS 7E0", "#263238", 13f) {
+            val p4 = styledButton("HS 7E8", "#263238", 13f) {
                 swHexCtrl.isChecked = false
-                etHexInput.setText("05 0B 07 E0 08 07 FF 00 00 00 00 00 00")
+                etHexInput.setText("05 0B 07 E8 08 07 FF 00 00 00 00 00 00")
             }
             val lp = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                 setMargins(4, 0, 4, 0)
@@ -831,36 +901,42 @@ class MainActivity : Activity() {
 
     private fun confirmAndClearDtc() {
         if (isBusy) return
-        val modeLabel = if (swDemoMode.isChecked) "в ДЕМО-режиме" else "в реальных блоках авто (USB)"
+        val targets = getSelectedTargets()
+        val scopeLabel = if (targets.size == 1) {
+            "блоке 0x${targets[0].txId.toString(16).uppercase()} (${targets[0].name})"
+        } else {
+            "всех ${targets.size} блоках"
+        }
+        val modeLabel = if (swDemoMode.isChecked) "в ДЕМО-режиме" else "по USB OTG"
         AlertDialog.Builder(this)
             .setTitle("Сброс ошибок DTC")
-            .setMessage("Точно очистить все ошибки DTC $modeLabel?")
+            .setMessage("Точно очистить ошибки DTC в $scopeLabel ($modeLabel)?")
             .setPositiveButton("Сбросить") { _, _ ->
                 if (swDemoMode.isChecked) {
-                    runDemoClearDtc()
+                    runDemoClearDtc(targets)
                 } else {
-                    logView.text = "--- Сброс DTC (USB) ---\nПодключи OTG-кабель (команда 0x14 будет активна после подключения адаптера).\n"
+                    logView.text = "--- Сброс DTC (USB) ---\nДля реального сброса Service 0x14 нужен зашифрованный TX-кадр текущей сессии (снимем из USB-дампа).\n"
                 }
             }
             .setNegativeButton("Отмена", null)
             .show()
     }
 
-    private fun runDemoClearDtc() {
+    private fun runDemoClearDtc(targets: List<CanModuleTarget>) {
         isBusy = true
         setControlsEnabled(false)
         logView.text = ""
 
         Thread {
             try {
-                UcdsEmulator.clearDemoDtc { msg ->
+                UcdsEmulator.clearDemoDtc(targets) { msg ->
                     runOnUiThread { log(msg) }
                 }
             } finally {
                 runOnUiThread {
                     isBusy = false
                     setControlsEnabled(true)
-                    log("\nТеперь нажми «Сканировать модули и DTC», чтобы убедиться, что ошибок нет.")
+                    log("\nТеперь нажми «Сканировать», чтобы убедиться, что ошибок нет.")
                 }
             }
         }.start()
@@ -970,7 +1046,7 @@ class MainActivity : Activity() {
 
     private fun startLivePolling() {
         if (!swDemoMode.isChecked) {
-            tvLiveStatus.text = "Режим USB: подключи OTG-адаптер (добавим PID-опрос завтра)"
+            tvLiveStatus.text = "Режим USB: для PID-опроса нужен алгоритм 05 CA или дамп Data Logger"
             return
         }
         isLivePolling = true
@@ -1017,6 +1093,7 @@ class MainActivity : Activity() {
     }
 
     private fun setControlsEnabled(enabled: Boolean) {
+        btnTargetModule.isEnabled = enabled
         btnScan.isEnabled = enabled
         btnProtocol.isEnabled = enabled
         btnClearDtc.isEnabled = enabled
@@ -1049,13 +1126,14 @@ class MainActivity : Activity() {
 
     private fun runDemoProtocol() {
         if (isBusy) return
+        val targets = getSelectedTargets()
         isBusy = true
         setControlsEnabled(false)
         logView.text = ""
 
         Thread {
             try {
-                val reports = UcdsEmulator.runDemoScan { msg ->
+                val reports = UcdsEmulator.runDemoScan(targets) { msg ->
                     runOnUiThread { log(msg) }
                 }
                 runOnUiThread { printDtcSummary(reports) }
@@ -1222,9 +1300,10 @@ class MainActivity : Activity() {
             return
         }
 
+        val targets = getSelectedTargets()
         isBusy = true
         setControlsEnabled(false)
-        log("Запускаю протокол UCDS...")
+        log("Запускаю протокол UCDS (блоков: ${targets.size})...")
 
         Thread {
             try {
@@ -1239,7 +1318,7 @@ class MainActivity : Activity() {
                         runOnUiThread { log(msg) }
                     }
                     if (ok) {
-                        val reports = ucds.scanModules { msg ->
+                        val reports = ucds.scanModules(targets) { msg ->
                             runOnUiThread { log(msg) }
                         }
                         runOnUiThread { printDtcSummary(reports) }
