@@ -47,6 +47,7 @@ class MainActivity : Activity() {
         private const val ACTION_USB_PERMISSION = "org.ford.ucdsdiag.USB_PERMISSION"
         private const val ACTION_INSTALL_COMPLETE = "org.ford.ucdsdiag.INSTALL_COMPLETE"
         private const val REQ_PICK_FIRMWARE = 4001
+        private const val REQ_PICK_CONFIG = 4002
         private const val MAX_FIRMWARE_BYTES = 32 * 1024 * 1024
 
         private const val PREFS_NAME = "ucds_diag_prefs"
@@ -63,6 +64,8 @@ class MainActivity : Activity() {
     private lateinit var hexContainer: LinearLayout
     private lateinit var lookupContainer: LinearLayout
     private lateinit var flashContainer: LinearLayout
+    private lateinit var configScreen: Focus2ConfigScreen
+    private lateinit var configContainer: LinearLayout
 
     private lateinit var tvModeBadge: TextView
     private lateinit var logScroll: ScrollView
@@ -70,6 +73,7 @@ class MainActivity : Activity() {
     private lateinit var btnTargetModule: Button
     private lateinit var btnScan: Button
     private lateinit var btnProtocol: Button
+    private lateinit var btnConfig: Button
     private lateinit var btnFlash: Button
     private lateinit var btnClearDtc: Button
     private lateinit var btnSaveReport: Button
@@ -175,6 +179,16 @@ class MainActivity : Activity() {
         hexContainer = buildHexConsoleScreen().apply { visibility = View.GONE }
         lookupContainer = buildDtcLookupScreen().apply { visibility = View.GONE }
         flashContainer = buildFlashScreen().apply { visibility = View.GONE }
+        configScreen = Focus2ConfigScreen(
+            activity = this,
+            isDemoMode = { swDemoMode.isChecked },
+            onBack = { closeConfigScreen() },
+            onPickFile = { pickConfigFile() },
+            onSaveToDownloads = { name, content -> saveTextToDownloads(name, content) },
+            resolveFileName = { uri -> resolveDisplayName(uri) },
+            checkUsbReady = { checkUsbAdapterReady() }
+        )
+        configContainer = configScreen.rootView.apply { visibility = View.GONE }
 
         val match = LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
@@ -185,6 +199,7 @@ class MainActivity : Activity() {
         root.addView(hexContainer, match)
         root.addView(lookupContainer, match)
         root.addView(flashContainer, match)
+        root.addView(configContainer, match)
         setContentView(root)
 
         val filter = IntentFilter().apply {
@@ -209,6 +224,7 @@ class MainActivity : Activity() {
             hexContainer.visibility == View.VISIBLE -> closeHexConsoleScreen()
             lookupContainer.visibility == View.VISIBLE -> closeDtcLookupScreen()
             flashContainer.visibility == View.VISIBLE -> closeFlashScreen()
+            configContainer.visibility == View.VISIBLE -> closeConfigScreen()
             else -> super.onBackPressed()
         }
     }
@@ -406,11 +422,15 @@ class MainActivity : Activity() {
             openDtcLookupScreen()
         }
 
-        btnFlash = styledButton("Прошивка / VBF", "#6A1B9A", 14f) {
+        btnConfig = styledButton("Конфиг FF2", "#00838F", 13f) {
+            openConfigScreen()
+        }
+
+        btnFlash = styledButton("Прошивка", "#6A1B9A", 13f) {
             openFlashScreen()
         }
 
-        btnClearDtc = styledButton("Сбросить DTC", "#C62828", 14f) {
+        btnClearDtc = styledButton("Сброс DTC", "#C62828", 13f) {
             confirmAndClearDtc()
         }
 
@@ -441,8 +461,11 @@ class MainActivity : Activity() {
 
         val rowActions1 = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            addView(btnFlash, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+            addView(btnConfig, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                 setMargins(0, 0, 6, 0)
+            })
+            addView(btnFlash, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                setMargins(6, 0, 6, 0)
             })
             addView(btnClearDtc, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                 setMargins(6, 0, 0, 0)
@@ -631,6 +654,41 @@ class MainActivity : Activity() {
         mainContainer.visibility = View.VISIBLE
     }
 
+    private fun openConfigScreen() {
+        mainContainer.visibility = View.GONE
+        configContainer.visibility = View.VISIBLE
+        configScreen.onOpen()
+    }
+
+    private fun closeConfigScreen() {
+        configContainer.visibility = View.GONE
+        mainContainer.visibility = View.VISIBLE
+    }
+
+    @Suppress("DEPRECATION")
+    private fun pickConfigFile() {
+        if (isBusy) return
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+        }
+        try {
+            startActivityForResult(intent, REQ_PICK_CONFIG)
+        } catch (e: Exception) {
+            log("Не удалось открыть проводник: ${e.message}")
+        }
+    }
+
+    private fun checkUsbAdapterReady(): String? {
+        val device = usbManager.deviceList.values.firstOrNull {
+            it.vendorId == UCDS_VID && it.productId == UCDS_PID
+        } ?: return "Адаптер UCDS (0x0483:0x1234) не подключён."
+        if (!usbManager.hasPermission(device)) {
+            return "Нет разрешения USB. Нажми «Тест USB» в главном меню."
+        }
+        return null
+    }
+
     private fun flashLog(msg: String) {
         flashLogView.append("$msg\n")
         flashLogScroll.post { flashLogScroll.fullScroll(View.FOCUS_DOWN) }
@@ -654,9 +712,12 @@ class MainActivity : Activity() {
     @Suppress("DEPRECATION")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == REQ_PICK_FIRMWARE && resultCode == RESULT_OK) {
+        if (resultCode == RESULT_OK) {
             val uri = data?.data ?: return
-            loadFirmwareFromUri(uri)
+            when (requestCode) {
+                REQ_PICK_FIRMWARE -> loadFirmwareFromUri(uri)
+                REQ_PICK_CONFIG -> configScreen.handlePickedUri(uri)
+            }
         }
     }
 
@@ -1551,6 +1612,7 @@ class MainActivity : Activity() {
         btnTargetModule.isEnabled = enabled
         btnScan.isEnabled = enabled
         btnProtocol.isEnabled = enabled
+        btnConfig.isEnabled = enabled
         btnFlash.isEnabled = enabled
         btnClearDtc.isEnabled = enabled
         btnSaveReport.isEnabled = enabled
