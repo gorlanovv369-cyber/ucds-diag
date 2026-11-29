@@ -654,6 +654,56 @@ class Elm327UsbTransport(
         return "$letter$d2${d3.toString(16).uppercase()}${d4.toString(16).uppercase()}${d5.toString(16).uppercase()}"
     }
 
+    fun runServiceProcedure(
+        proc: ServiceProcedure,
+        onLog: (String) -> Unit
+    ): Boolean {
+        if (proc.bus == CanBusType.MS_CAN) {
+            onLog("Ошибка: блок 0x${proc.targetTxId.toString(16).uppercase()} работает на шине MS-CAN (ELM327 без тумблера поддерживает HS-CAN).")
+            return false
+        }
+        val txHeader = String.format(Locale.US, "%03X", proc.targetTxId)
+        val rxFilter = String.format(Locale.US, "%03X", proc.targetRxId)
+        sendCommand("ATSH$txHeader", 400)
+        sendCommand("ATCRA$rxFilter", 400)
+
+        var anySuccess = false
+        try {
+            for ((idx, step) in proc.steps.withIndex()) {
+                onLog("${idx + 1}. ${step.title} -> TX:${step.commandHex}")
+                val raw = sendCommand(step.commandHex, 2500)
+                if (!isGoodObdReply(raw)) {
+                    onLog("   RX: Нет ответа (${compactLine(raw).ifEmpty { "timeout" }})")
+                    continue
+                }
+                val hex = extractHexPayload(raw)
+                val nrcMatch = Regex("7F[0-9A-F]{2}([0-9A-F]{2})").find(hex)
+                if (nrcMatch != null) {
+                    val nrc = nrcMatch.groupValues[1]
+                    onLog("   RX: ${compactLine(raw)} ->${ServiceProcedures.describeNrc(nrc)}")
+                    continue
+                }
+                anySuccess = true
+                if (step.decodeAscii && step.commandHex.length >= 6 && step.commandHex.startsWith("22")) {
+                    val posPrefix = "62" + step.commandHex.substring(2, 6)
+                    val decoded = ServiceProcedures.decodeAsciiFromUds(hex, posPrefix)
+                    if (decoded != null) {
+                        onLog("   RX: OK -> $decoded")
+                    } else {
+                        onLog("   RX: ${compactLine(raw)}")
+                    }
+                } else {
+                    onLog("   RX: OK (${compactLine(raw)})")
+                }
+                Thread.sleep(120)
+            }
+        } finally {
+            sendCommand("ATSH7DF", 300)
+            sendCommand("ATAR", 300)
+        }
+        return anySuccess
+    }
+
     fun close() {
         for (intf in claimedInterfaces) {
             try {

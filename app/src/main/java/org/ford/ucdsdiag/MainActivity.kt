@@ -68,6 +68,8 @@ class MainActivity : Activity() {
     private lateinit var flashContainer: LinearLayout
     private lateinit var configScreen: VehicleConfigScreen
     private lateinit var configContainer: LinearLayout
+    private lateinit var serviceScreen: ServiceProceduresScreen
+    private lateinit var serviceContainer: LinearLayout
 
     private lateinit var tvModeBadge: TextView
     private lateinit var logScroll: ScrollView
@@ -77,6 +79,7 @@ class MainActivity : Activity() {
     private lateinit var btnScan: Button
     private lateinit var btnProtocol: Button
     private lateinit var btnConfig: Button
+    private lateinit var btnService: Button
     private lateinit var btnFlash: Button
     private lateinit var btnClearDtc: Button
     private lateinit var btnSaveReport: Button
@@ -196,6 +199,15 @@ class MainActivity : Activity() {
             checkUsbReady = { checkUsbAdapterReady() }
         )
         configContainer = configScreen.rootView.apply { visibility = View.GONE }
+        serviceScreen = ServiceProceduresScreen(
+            activity = this,
+            usbManager = usbManager,
+            getProfile = { currentProfile },
+            isDemoMode = { swDemoMode.isChecked },
+            onBack = { closeServiceScreen() },
+            onSaveToDownloads = { name, content -> saveTextToDownloads(name, content) }
+        )
+        serviceContainer = serviceScreen.rootView.apply { visibility = View.GONE }
 
         val match = LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
@@ -207,6 +219,7 @@ class MainActivity : Activity() {
         root.addView(lookupContainer, match)
         root.addView(flashContainer, match)
         root.addView(configContainer, match)
+        root.addView(serviceContainer, match)
         setContentView(root)
 
         val filter = IntentFilter().apply {
@@ -232,6 +245,7 @@ class MainActivity : Activity() {
             lookupContainer.visibility == View.VISIBLE -> closeDtcLookupScreen()
             flashContainer.visibility == View.VISIBLE -> closeFlashScreen()
             configContainer.visibility == View.VISIBLE -> closeConfigScreen()
+            serviceContainer.visibility == View.VISIBLE -> closeServiceScreen()
             else -> super.onBackPressed()
         }
     }
@@ -387,7 +401,22 @@ class MainActivity : Activity() {
             setPadding(16, 7, 16, 7)
         }
 
+        btnCheckUpdate = Button(this).apply {
+            text = "↻ APK"
+            textSize = 12f
+            isAllCaps = false
+            setTextColor(Color.parseColor("#ECEFF1"))
+            setTypeface(null, Typeface.BOLD)
+            background = roundedBg("#263238", 14f, "#455A64")
+            setPadding(14, 7, 14, 7)
+            setOnClickListener { checkAndDownloadUpdate(force = true) }
+        }
+
         headerRow.addView(header, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        headerRow.addView(btnCheckUpdate, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { setMargins(0, 0, 8, 0) })
         headerRow.addView(tvModeBadge)
 
         val switchesCard = LinearLayout(this).apply {
@@ -475,16 +504,16 @@ class MainActivity : Activity() {
             confirmAndClearDtc()
         }
 
+        btnService = styledButton("Сервис", "#AD1457", 13f) {
+            openServiceScreen()
+        }
+
         btnScan = styledButton("Тест USB", "#37474F", 13f) {
             if (swDemoMode.isChecked) runDemoInspect() else scanUsb(runProtocolTest = false)
         }
 
         btnSaveReport = styledButton("Отчёт", "#4527A0", 13f) {
             saveReportToDownloads()
-        }
-
-        btnCheckUpdate = styledButton("Обновить", "#263238", 13f) {
-            checkAndDownloadUpdate(force = true)
         }
 
         val rowTools = LinearLayout(this).apply {
@@ -515,13 +544,13 @@ class MainActivity : Activity() {
 
         val rowActions2 = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            addView(btnScan, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+            addView(btnService, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                 setMargins(0, 0, 5, 0)
             })
-            addView(btnSaveReport, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+            addView(btnScan, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                 setMargins(5, 0, 5, 0)
             })
-            addView(btnCheckUpdate, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+            addView(btnSaveReport, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                 setMargins(5, 0, 0, 0)
             })
         }
@@ -608,6 +637,17 @@ class MainActivity : Activity() {
 
     private fun closeConfigScreen() {
         configContainer.visibility = View.GONE
+        mainContainer.visibility = View.VISIBLE
+    }
+
+    private fun openServiceScreen() {
+        mainContainer.visibility = View.GONE
+        serviceContainer.visibility = View.VISIBLE
+        serviceScreen.onOpen()
+    }
+
+    private fun closeServiceScreen() {
+        serviceContainer.visibility = View.GONE
         mainContainer.visibility = View.VISIBLE
     }
 
@@ -1622,6 +1662,7 @@ class MainActivity : Activity() {
         btnScan.isEnabled = enabled
         btnProtocol.isEnabled = enabled
         btnConfig.isEnabled = enabled
+        btnService.isEnabled = enabled
         btnFlash.isEnabled = enabled
         btnClearDtc.isEnabled = enabled
         btnSaveReport.isEnabled = enabled
