@@ -12,10 +12,12 @@ enum class CanBusType {
 }
 
 data class CanModuleTarget(
-    val id: Int,
+    val txId: Int,
+    val rxId: Int,
     val name: String,
     val bus: CanBusType,
-    val knownSessionRequestHex: String? = null
+    val sessionRequestHex: String,
+    val preRequestHex: String? = null
 )
 
 data class ModuleDtcReport(
@@ -39,11 +41,77 @@ class UcdsProtocol(
 
     companion object {
         val DEFAULT_FORD_MODULES = listOf(
-            CanModuleTarget(0x749, "MS-CAN Module 0x749", CanBusType.MS_CAN, "05ca2662732fc456f970fbb020"),
-            CanModuleTarget(0x720, "IPC (Instrument Cluster)", CanBusType.MS_CAN),
-            CanModuleTarget(0x7E0, "PCM (Engine)", CanBusType.HS_CAN),
-            CanModuleTarget(0x760, "ABS", CanBusType.HS_CAN),
-            CanModuleTarget(0x726, "BCM", CanBusType.HS_CAN)
+            CanModuleTarget(
+                txId = 0x7E0,
+                rxId = 0x7E8,
+                name = "PCM (Двигатель)",
+                bus = CanBusType.HS_CAN,
+                sessionRequestHex = "05a9915cf8f76039e6d11cc392",
+                preRequestHex = "0529d6cf2ee83a435dde3c90c1"
+            ),
+            CanModuleTarget(
+                txId = 0x7E1,
+                rxId = 0x7E9,
+                name = "TCM (АКПП)",
+                bus = CanBusType.HS_CAN,
+                sessionRequestHex = "05e9db18b5d38ffb041d20b2f9"
+            ),
+            CanModuleTarget(
+                txId = 0x760,
+                rxId = 0x768,
+                name = "ABS (Тормозная система)",
+                bus = CanBusType.HS_CAN,
+                sessionRequestHex = "0589486ae803e758ff629352b4"
+            ),
+            CanModuleTarget(
+                txId = 0x720,
+                rxId = 0x728,
+                name = "IPC (Приборная панель)",
+                bus = CanBusType.HS_CAN,
+                sessionRequestHex = "050936a42425174e17a8756584"
+            ),
+            CanModuleTarget(
+                txId = 0x726,
+                rxId = 0x72E,
+                name = "BCM / GEM (Кузовной модуль)",
+                bus = CanBusType.MS_CAN,
+                sessionRequestHex = "058a354dc48f46a4175cc15a0e"
+            ),
+            CanModuleTarget(
+                txId = 0x727,
+                rxId = 0x72F,
+                name = "ACM (Аудиомодуль)",
+                bus = CanBusType.MS_CAN,
+                sessionRequestHex = "058a28cbcbf11d045d3a51986a"
+            ),
+            CanModuleTarget(
+                txId = 0x737,
+                rxId = 0x73F,
+                name = "RCM / SRS (Подушки безопасности)",
+                bus = CanBusType.MS_CAN,
+                sessionRequestHex = "05eab3aae3070954c76254b7ce"
+            ),
+            CanModuleTarget(
+                txId = 0x740,
+                rxId = 0x748,
+                name = "PDM (Дверь пассажира)",
+                bus = CanBusType.MS_CAN,
+                sessionRequestHex = "052a734d968498c0ebaaf88813"
+            ),
+            CanModuleTarget(
+                txId = 0x741,
+                rxId = 0x749,
+                name = "DDM (Дверь водителя)",
+                bus = CanBusType.MS_CAN,
+                sessionRequestHex = "05ca2662732fc456f970fbb020"
+            ),
+            CanModuleTarget(
+                txId = 0x742,
+                rxId = 0x74A,
+                name = "HVAC (Климат-контроль)",
+                bus = CanBusType.MS_CAN,
+                sessionRequestHex = "05aaab0d45974e7c9db35bb187"
+            )
         )
     }
 
@@ -65,6 +133,17 @@ class UcdsProtocol(
             }
         }
         return false
+    }
+
+    fun flushBuffers() {
+        val buf = ByteArray(64)
+        epInCtrl?.let { ep -> while (connection.bulkTransfer(ep, buf, buf.size, 30) > 0) {} }
+        epInCan?.let { ep ->
+            var n = 0
+            while (n < 15 && connection.bulkTransfer(ep, buf, buf.size, 20) > 0) {
+                n++
+            }
+        }
     }
 
     fun sendControlCommand(
@@ -106,17 +185,9 @@ class UcdsProtocol(
         return if (received > 0) rxBuf.copyOf(received) else null
     }
 
-    fun flushBuffers() {
-        val buf = ByteArray(64)
-        epInCtrl?.let { ep -> while (connection.bulkTransfer(ep, buf, buf.size, 30) > 0) {} }
-        epInCan?.let { ep ->
-            var n = 0
-            while (n < 10 && connection.bulkTransfer(ep, buf, buf.size, 20) > 0) { n++ }
-        }
-    }
-
     fun initAndEnterCanMode(onLog: (String) -> Unit): Boolean {
         flushBuffers()
+
         val r1 = sendControlCommand(byteArrayOf(0x05, 0x0E))
         onLog("1. Ping (05 0E) -> ${r1?.toHex() ?: "ERR"}")
 
@@ -175,30 +246,21 @@ class UcdsProtocol(
         onLog("--- Сканирование модулей (${targets.size}) ---")
 
         for (target in targets) {
-            val idHex = "0x${target.id.toString(16).uppercase()}"
-            onLog("Модуль $idHex (${target.name}, ${target.bus})...")
+            val txHex = "0x${target.txId.toString(16).uppercase()}"
+            val rxHex = "0x${target.rxId.toString(16).uppercase()}"
+            onLog("Модуль $txHex -> RX $rxHex (${target.name}, ${target.bus})...")
 
-            setFilter(target.bus, target.id)
+            setFilter(target.bus, target.rxId)
             Thread.sleep(60)
 
-            val reqHex = target.knownSessionRequestHex
-            if (reqHex == null) {
-                reports.add(
-                    ModuleDtcReport(
-                        moduleIdHex = idHex,
-                        moduleName = target.name,
-                        bus = target.bus,
-                        dtcCodes = emptyList(),
-                        rawFrames = emptyList(),
-                        statusNote = "Нет зашифрованного кадра запроса для этой сессии"
-                    )
-                )
-                onLog("  -> пропуск (нет кадра запроса для этой сессии)")
-                continue
+            target.preRequestHex?.let { preHex ->
+                sendCanRaw(preHex.hexToBytes())
+                Thread.sleep(120)
+                waitForCanData(timeoutMs = 200)
             }
 
-            sendCanRaw(reqHex.hexToBytes())
-            val report = collectModuleResponse(target, timeoutMs = 1200, onLog = onLog)
+            sendCanRaw(target.sessionRequestHex.hexToBytes())
+            val report = collectModuleResponse(target, timeoutMs = 1000, onLog = onLog)
             reports.add(report)
         }
 
@@ -210,7 +272,7 @@ class UcdsProtocol(
         timeoutMs: Int,
         onLog: (String) -> Unit
     ): ModuleDtcReport {
-        val idHex = "0x${target.id.toString(16).uppercase()}"
+        val idHex = "0x${target.txId.toString(16).uppercase()}"
         val rawFrames = mutableListOf<String>()
         val first = waitForCanData(timeoutMs = timeoutMs)
         if (first == null) {
@@ -234,17 +296,18 @@ class UcdsProtocol(
                 canPayload.write(first[i].toInt() and 0xFF)
             }
 
-            sendCanRaw("056a00a7e017e299537ac15bb0".hexToBytes())
-
-            val deadline = System.currentTimeMillis() + 1200
-            while (canPayload.size() < totalLen && System.currentTimeMillis() < deadline) {
-                val cf = waitForCanData(timeoutMs = 300) ?: break
-                rawFrames.add(cf.toHex())
-                onLog("  RX CF: ${cf.toHex()}")
-                if (cf.size >= 13) {
-                    for (i in 6 until 13) {
-                        if (canPayload.size() < totalLen) {
-                            canPayload.write(cf[i].toInt() and 0xFF)
+            if (target.txId == 0x741) {
+                sendCanRaw("056a00a7e017e299537ac15bb0".hexToBytes())
+                val deadline = System.currentTimeMillis() + 1000
+                while (canPayload.size() < totalLen && System.currentTimeMillis() < deadline) {
+                    val cf = waitForCanData(timeoutMs = 300) ?: break
+                    rawFrames.add(cf.toHex())
+                    onLog("  RX CF: ${cf.toHex()}")
+                    if (cf.size >= 13) {
+                        for (i in 6 until 13) {
+                            if (canPayload.size() < totalLen) {
+                                canPayload.write(cf[i].toInt() and 0xFF)
+                            }
                         }
                     }
                 }
@@ -258,7 +321,11 @@ class UcdsProtocol(
 
         val payloadBytes = canPayload.toByteArray()
         val dtcs = parseService18Dtc(payloadBytes)
-        val note = if (dtcs.isNotEmpty()) "Найдено DTC: ${dtcs.size}" else "Ответ получен (${payloadBytes.toHex()})"
+        val note = when {
+            dtcs.isNotEmpty() -> "Найдено DTC: ${dtcs.size}"
+            payloadBytes.size >= 2 && payloadBytes[0] == 0x58.toByte() && payloadBytes[1] == 0x00.toByte() -> "Ошибок DTC нет"
+            else -> "Ответ получен (${payloadBytes.toHex()})"
+        }
         return ModuleDtcReport(idHex, target.name, target.bus, dtcs, rawFrames, note)
     }
 
