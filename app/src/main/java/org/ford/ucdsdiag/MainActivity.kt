@@ -1227,7 +1227,26 @@ class MainActivity : Activity() {
         layout.addView(btnBack)
         layout.addView(tvHexStatus)
         layout.addView(swHexCtrl)
+        val elmPresetRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            val e1 = styledButton("ELM ATI", "#1B5E20", 12f) { etHexInput.setText("ATI") }
+            val e2 = styledButton("АКБ", "#1B5E20", 12f) { etHexInput.setText("ATRV") }
+            val e3 = styledButton("RPM", "#1B5E20", 12f) { etHexInput.setText("010C") }
+            val e4 = styledButton("VIN", "#1B5E20", 12f) { etHexInput.setText("0902") }
+            val lp = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                setMargins(4, 0, 4, 0)
+            }
+            addView(e1, lp)
+            addView(e2, lp)
+            addView(e3, lp)
+            addView(e4, lp)
+        }
+
         layout.addView(presetRow, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { setMargins(0, 0, 0, 8) })
+        layout.addView(elmPresetRow, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
         ).apply { setMargins(0, 0, 0, 12) })
@@ -1320,82 +1339,117 @@ class MainActivity : Activity() {
 
     private fun sendManualHex() {
         if (isBusy) return
-        val raw = etHexInput.text?.toString().orEmpty()
-        val clean = raw.replace(Regex("[^0-9a-fA-F]"), "")
-        if (clean.isEmpty() || clean.length % 2 != 0) {
-            hexLog("Ошибка: введи чётное количество HEX-символов (например: 05 0E).")
+        val raw = etHexInput.text?.toString()?.trim().orEmpty()
+        if (raw.isEmpty()) {
+            hexLog("Ошибка: введи HEX-байты (UCDS) или AT/OBD команду (ELM327).")
             return
         }
 
         val isCtrl = swHexCtrl.isChecked
-        val channelName = if (isCtrl) "CTRL" else "CAN"
-        val prettyTx = clean.uppercase().chunked(2).joinToString(" ")
-        hexLog("TX [$channelName] -> $prettyTx")
+        val isDemo = swDemoMode.isChecked
+        val detected = if (isDemo) null else UsbAdapterDetector.findBestAdapter(usbManager.deviceList.values)
+
+        if (!isDemo && detected == null) {
+            hexLog("Ошибка USB: адаптер UCDS или ELM327 не найден.")
+            return
+        }
+
+        val useElm = !isDemo && detected?.kind == DetectedAdapterKind.ELM327_USB
+        val cleanHex = raw.replace(Regex("[^0-9a-fA-F]"), "")
+        if (!useElm && (cleanHex.isEmpty() || cleanHex.length % 2 != 0)) {
+            if (isDemo && raw.uppercase(Locale.US).startsWith("AT")) {
+                hexLog("TX [ELM DEMO] -> ${raw.uppercase(Locale.US)}")
+                hexLog("RX [ELM DEMO] <- ${if (raw.equals("ATRV", true)) "14.1V" else "ELM327 v1.5 (DEMO)"}")
+                return
+            }
+            hexLog("Ошибка: для UCDS введи чётное количество HEX-символов (напр. 05 0E).")
+            return
+        }
+
+        val channelName = when {
+            useElm -> "ELM327"
+            isCtrl -> "CTRL"
+            else -> "CAN"
+        }
+        val txDisplay = if (useElm) raw.uppercase(Locale.US) else cleanHex.uppercase().chunked(2).joinToString(" ")
+        hexLog("TX [$channelName] -> $txDisplay")
 
         isBusy = true
         btnHexSend.isEnabled = false
 
         Thread {
             try {
-                if (swDemoMode.isChecked) {
-                    val rx = UcdsEmulator.sendDemoHex(clean, isCtrl)
+                if (isDemo) {
+                    val rx = UcdsEmulator.sendDemoHex(cleanHex, isCtrl)
                     runOnUiThread { hexLog("RX [$channelName] <- $rx") }
                 } else {
-                    val bytes = clean.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
-                    val device = usbManager.deviceList.values.firstOrNull {
-                        it.vendorId == UCDS_VID && it.productId == UCDS_PID
-                    }
-                    if (device == null) {
-                        runOnUiThread { hexLog("Ошибка USB: адаптер UCDS не найден.") }
-                        return@Thread
-                    }
-                    if (!usbManager.hasPermission(device)) {
+                    val adapter = detected!!
+                    if (!usbManager.hasPermission(adapter.device)) {
                         runOnUiThread { hexLog("Ошибка USB: нет разрешения. Нажми «Тест USB» в главном меню.") }
                         return@Thread
                     }
-                    val conn = usbManager.openDevice(device)
+                    val conn = usbManager.openDevice(adapter.device)
                     if (conn == null) {
                         runOnUiThread { hexLog("Ошибка USB: не удалось открыть соединение.") }
                         return@Thread
                     }
                     try {
-                        val ucds = UcdsProtocol(conn, device)
-                        if (!ucds.open()) {
-                            runOnUiThread { hexLog("Ошибка USB: не удалось захватить интерфейс.") }
-                            return@Thread
-                        }
-                        try {
-                            if (isCtrl) {
-                                val rxBytes = ucds.sendControlCommand(bytes)
-                                val rxText = rxBytes?.joinToString(" ") { "%02X".format(it) } ?: "Нет ответа / ERR"
-                                runOnUiThread { hexLog("RX [$channelName] <- $rxText") }
-                            } else {
-                                if (ucds.sendCanRaw(bytes)) {
-                                    val deadline = System.currentTimeMillis() + 600
-                                    var gotData = false
-                                    var gotAck = false
-                                    while (System.currentTimeMillis() < deadline) {
-                                        val rxBytes = ucds.readCanRaw(100) ?: break
-                                        if (rxBytes.size == 1 && rxBytes[0] == 0x14.toByte()) {
-                                            gotAck = true
-                                            Thread.sleep(20)
-                                            continue
-                                        }
-                                        gotData = true
-                                        val rxText = rxBytes.joinToString(" ") { "%02X".format(it) }
-                                        runOnUiThread { hexLog("RX [$channelName] <- $rxText") }
-                                        break
-                                    }
-                                    if (!gotData) {
-                                        val msg = if (gotAck) "14 (ACK, ответа с CAN нет)" else "Нет ответа"
-                                        runOnUiThread { hexLog("RX [$channelName] <- $msg") }
-                                    }
-                                } else {
-                                    runOnUiThread { hexLog("RX [$channelName] <- Ошибка отправки") }
-                                }
+                        if (useElm) {
+                            val elm = Elm327UsbTransport(conn, adapter.device)
+                            if (!elm.open()) {
+                                runOnUiThread { hexLog("Ошибка USB: не удалось открыть ELM327.") }
+                                return@Thread
                             }
-                        } finally {
-                            ucds.close()
+                            try {
+                                if (elm.initAdapter { }) {
+                                    val resp = elm.sendCommand(raw, 2000)
+                                    runOnUiThread { hexLog("RX [ELM327] <- ${resp.ifEmpty { "Нет ответа" }}") }
+                                } else {
+                                    runOnUiThread { hexLog("RX [ELM327] <- Не удалось инициализировать ELM327") }
+                                }
+                            } finally {
+                                elm.close()
+                            }
+                        } else {
+                            val bytes = cleanHex.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+                            val ucds = UcdsProtocol(conn, adapter.device)
+                            if (!ucds.open()) {
+                                runOnUiThread { hexLog("Ошибка USB: не удалось захватить интерфейс.") }
+                                return@Thread
+                            }
+                            try {
+                                if (isCtrl) {
+                                    val rxBytes = ucds.sendControlCommand(bytes)
+                                    val rxText = rxBytes?.joinToString(" ") { "%02X".format(it) } ?: "Нет ответа / ERR"
+                                    runOnUiThread { hexLog("RX [$channelName] <- $rxText") }
+                                } else {
+                                    if (ucds.sendCanRaw(bytes)) {
+                                        val deadline = System.currentTimeMillis() + 600
+                                        var gotData = false
+                                        var gotAck = false
+                                        while (System.currentTimeMillis() < deadline) {
+                                            val rxBytes = ucds.readCanRaw(100) ?: break
+                                            if (rxBytes.size == 1 && rxBytes[0] == 0x14.toByte()) {
+                                                gotAck = true
+                                                Thread.sleep(20)
+                                                continue
+                                            }
+                                            gotData = true
+                                            val rxText = rxBytes.joinToString(" ") { "%02X".format(it) }
+                                            runOnUiThread { hexLog("RX [$channelName] <- $rxText") }
+                                            break
+                                        }
+                                        if (!gotData) {
+                                            val msg = if (gotAck) "14 (ACK, ответа с CAN нет)" else "Нет ответа"
+                                            runOnUiThread { hexLog("RX [$channelName] <- $msg") }
+                                        }
+                                    } else {
+                                        runOnUiThread { hexLog("RX [$channelName] <- Ошибка отправки") }
+                                    }
+                                }
+                            } finally {
+                                ucds.close()
+                            }
                         }
                     } finally {
                         conn.close()
@@ -1454,11 +1508,63 @@ class MainActivity : Activity() {
                 if (swDemoMode.isChecked) {
                     runDemoClearDtc(targets)
                 } else {
-                    logView.text = "--- Сброс DTC (USB) ---\nДля реального сброса Service 0x14 нужен кодировщик 05 CA или ELM327.\n"
+                    runUsbClearDtc(targets)
                 }
             }
             .setNegativeButton("Отмена", null)
             .show()
+    }
+
+    private fun runUsbClearDtc(targets: List<CanModuleTarget>) {
+        val adapter = UsbAdapterDetector.findBestAdapter(usbManager.deviceList.values)
+        if (adapter == null) {
+            logView.text = "--- Сброс DTC (USB) ---\nАдаптер UCDS или ELM327 не найден. Проверь OTG-кабель.\n"
+            return
+        }
+        if (adapter.kind != DetectedAdapterKind.ELM327_USB) {
+            logView.text = "--- Сброс DTC (UCDS) ---\nПодключён UCDS: для сброса 0x14 через UCDS нужен кодировщик 05 CA (через ELM327 USB сброс уже работает).\n"
+            return
+        }
+        if (!usbManager.hasPermission(adapter.device)) {
+            logView.text = "--- Сброс DTC (ELM327) ---\nНет разрешения USB. Нажми «Тест USB» в главном меню.\n"
+            return
+        }
+        val conn = usbManager.openDevice(adapter.device)
+        if (conn == null) {
+            logView.text = "Не удалось открыть USB-соединение с ELM327.\n"
+            return
+        }
+
+        isBusy = true
+        setControlsEnabled(false)
+        logView.text = ""
+        val profile = currentProfile
+
+        Thread {
+            try {
+                val elm = Elm327UsbTransport(conn, adapter.device)
+                if (!elm.open()) {
+                    runOnUiThread { log("Не удалось захватить интерфейс ELM327.") }
+                    return@Thread
+                }
+                try {
+                    if (elm.initAdapter { msg -> runOnUiThread { log(msg) } }) {
+                        elm.clearDtcs(profile, targets) { msg -> runOnUiThread { log(msg) } }
+                    }
+                } finally {
+                    elm.close()
+                }
+            } catch (e: Exception) {
+                runOnUiThread { log("Ошибка сброса DTC: ${e.message}") }
+            } finally {
+                conn.close()
+                runOnUiThread {
+                    isBusy = false
+                    setControlsEnabled(true)
+                    log("Сброс завершён.")
+                }
+            }
+        }.start()
     }
 
     private fun runDemoClearDtc(targets: List<CanModuleTarget>) {
@@ -1587,30 +1693,92 @@ class MainActivity : Activity() {
     }
 
     private fun startLivePolling() {
-        if (!swDemoMode.isChecked) {
-            tvLiveStatus.text = "Режим USB: для PID-опроса нужен кодировщик 05 CA или ELM327"
+        if (swDemoMode.isChecked) {
+            isLivePolling = true
+            btnLiveToggle.text = "Стоп"
+            btnLiveToggle.background = roundedBg("#C62828", 20f)
+            tvLiveStatus.text = "${currentProfile.shortName} | ДЕМО | Опрос активен (2 Гц)..."
+
+            Thread {
+                var tick = 0
+                while (isLivePolling) {
+                    val snap = UcdsEmulator.readDemoLiveData(tick++)
+                    runOnUiThread {
+                        tvRpmVal.text = "${snap.rpm} RPM"
+                        tvTempVal.text = "${snap.coolantTempC} °C"
+                        tvVoltVal.text = String.format(Locale.US, "%.1f V", snap.batteryVolts)
+                        tvSpeedVal.text = "${snap.speedKmh} км/ч"
+                    }
+                    try {
+                        Thread.sleep(500)
+                    } catch (_: InterruptedException) {
+                        break
+                    }
+                }
+            }.start()
             return
         }
+
+        val adapter = UsbAdapterDetector.findBestAdapter(usbManager.deviceList.values)
+        if (adapter == null) {
+            tvLiveStatus.text = "USB: адаптер не найден. Подключи ELM327 через OTG."
+            return
+        }
+        if (adapter.kind != DetectedAdapterKind.ELM327_USB) {
+            tvLiveStatus.text = "UCDS: для Live Data нужен кодировщик 05 CA (подключи ELM327 USB)"
+            return
+        }
+        if (!usbManager.hasPermission(adapter.device)) {
+            tvLiveStatus.text = "Нет разрешения USB. Нажми «Тест USB» в главном меню."
+            return
+        }
+        val conn = usbManager.openDevice(adapter.device)
+        if (conn == null) {
+            tvLiveStatus.text = "Ошибка: не удалось открыть ELM327 USB."
+            return
+        }
+
         isLivePolling = true
         btnLiveToggle.text = "Стоп"
         btnLiveToggle.background = roundedBg("#C62828", 20f)
-        tvLiveStatus.text = "${currentProfile.shortName} | ДЕМО | Опрос активен (2 Гц)..."
+        tvLiveStatus.text = "ELM327 (${adapter.chipName}) | Инициализация..."
 
         Thread {
-            var tick = 0
-            while (isLivePolling) {
-                val snap = UcdsEmulator.readDemoLiveData(tick++)
+            val elm = Elm327UsbTransport(conn, adapter.device)
+            try {
+                if (!elm.open() || !elm.initAdapter { }) {
+                    runOnUiThread {
+                        tvLiveStatus.text = "ELM327: ошибка инициализации (проверь зажигание)"
+                        stopLivePolling()
+                    }
+                    return@Thread
+                }
+                elm.prepareLiveData()
                 runOnUiThread {
-                    tvRpmVal.text = "${snap.rpm} RPM"
-                    tvTempVal.text = "${snap.coolantTempC} °C"
-                    tvVoltVal.text = String.format(Locale.US, "%.1f V", snap.batteryVolts)
-                    tvSpeedVal.text = "${snap.speedKmh} км/ч"
+                    tvLiveStatus.text = "ELM327 (${adapter.chipName}) | Живые данные OBD-II"
                 }
-                try {
-                    Thread.sleep(500)
-                } catch (_: InterruptedException) {
-                    break
+                while (isLivePolling) {
+                    val snap = elm.readLiveData()
+                    runOnUiThread {
+                        tvRpmVal.text = "${snap.rpm} RPM"
+                        tvTempVal.text = "${snap.coolantTempC} °C"
+                        tvVoltVal.text = String.format(Locale.US, "%.1f V", snap.batteryVolts)
+                        tvSpeedVal.text = "${snap.speedKmh} км/ч"
+                    }
+                    try {
+                        Thread.sleep(250)
+                    } catch (_: InterruptedException) {
+                        break
+                    }
                 }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    tvLiveStatus.text = "Ошибка ELM327: ${e.message}"
+                    stopLivePolling()
+                }
+            } finally {
+                elm.close()
+                conn.close()
             }
         }.start()
     }
@@ -1790,21 +1958,20 @@ class MainActivity : Activity() {
             return
         }
 
-        var found: UsbDevice? = null
         for (dev in devices) {
-            log("Найдено: ${dev.deviceName} | VID=0x${dev.vendorId.toString(16)} PID=0x${dev.productId.toString(16)}")
-            if (dev.vendorId == UCDS_VID && dev.productId == UCDS_PID) {
-                found = dev
-            }
+            val tag = UsbAdapterDetector.classify(dev)?.let { " [${it.kind.title}: ${it.chipName}]" } ?: ""
+            log("Найдено: ${dev.deviceName} | VID=0x${dev.vendorId.toString(16)} PID=0x${dev.productId.toString(16)}$tag")
         }
 
-        if (found == null) {
-            log("Адаптер UCDS (0x0483:0x1234) не найден.")
+        val adapter = UsbAdapterDetector.findBestAdapter(devices)
+        if (adapter == null) {
+            log("Адаптер UCDS или ELM327 USB не найден.")
             return
         }
+        val found = adapter.device
 
         if (!usbManager.hasPermission(found)) {
-            log("Запрашиваю разрешение Android на доступ к USB...")
+            log("Запрашиваю разрешение Android на доступ к ${adapter.kind.title} (${adapter.chipName})...")
             val intent = Intent(ACTION_USB_PERMISSION).setPackage(packageName)
             val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
             val pi = PendingIntent.getBroadcast(this, 0, intent, flags)
@@ -1813,7 +1980,7 @@ class MainActivity : Activity() {
         }
 
         if (runProtocolTest) {
-            runProtocol(found)
+            runProtocol(adapter)
         } else {
             inspectDevice(found)
         }
@@ -1839,8 +2006,8 @@ class MainActivity : Activity() {
         log("Тест завершён успешно.")
     }
 
-    private fun runProtocol(device: UsbDevice) {
-        val conn = usbManager.openDevice(device)
+    private fun runProtocol(adapter: DetectedUsbAdapter) {
+        val conn = usbManager.openDevice(adapter.device)
         if (conn == null) {
             log("Не удалось открыть USB-соединение.")
             return
@@ -1850,29 +2017,50 @@ class MainActivity : Activity() {
         val targets = getSelectedTargets()
         isBusy = true
         setControlsEnabled(false)
-        log("Запускаю протокол UCDS (${profile.name}, блоков: ${targets.size})...")
+        log("Адаптер: ${adapter.kind.title} (${adapter.chipName}) | Авто: ${profile.name}")
 
         Thread {
             try {
-                val ucds = UcdsProtocol(conn, device)
-                if (!ucds.open()) {
-                    runOnUiThread { log("Не удалось захватить USB-интерфейс.") }
-                    return@Thread
-                }
-
-                try {
-                    val ok = ucds.initAndEnterCanMode { msg ->
-                        runOnUiThread { log(msg) }
+                if (adapter.kind == DetectedAdapterKind.ELM327_USB) {
+                    val elm = Elm327UsbTransport(conn, adapter.device)
+                    if (!elm.open()) {
+                        runOnUiThread { log("Не удалось захватить USB-интерфейс ELM327.") }
+                        return@Thread
                     }
-                    if (ok) {
-                        val reports = ucds.scanModules(targets) { msg ->
+                    try {
+                        val ok = elm.initAdapter { msg -> runOnUiThread { log(msg) } }
+                        if (ok) {
+                            elm.readVin()?.let { vin -> runOnUiThread { log("VIN: $vin") } }
+                            val reports = elm.scanModules(profile, targets) { msg ->
+                                runOnUiThread { log(msg) }
+                            }
+                            runOnUiThread { printDtcSummary(reports) }
+                        }
+                    } finally {
+                        elm.close()
+                    }
+                } else {
+                    val ucds = UcdsProtocol(conn, adapter.device)
+                    if (!ucds.open()) {
+                        runOnUiThread { log("Не удалось захватить USB-интерфейс UCDS.") }
+                        return@Thread
+                    }
+                    try {
+                        val ok = ucds.initAndEnterCanMode { msg ->
                             runOnUiThread { log(msg) }
                         }
-                        runOnUiThread { printDtcSummary(reports) }
+                        if (ok) {
+                            val reports = ucds.scanModules(targets) { msg ->
+                                runOnUiThread { log(msg) }
+                            }
+                            runOnUiThread { printDtcSummary(reports) }
+                        }
+                    } finally {
+                        ucds.close()
                     }
-                } finally {
-                    ucds.close()
                 }
+            } catch (e: Exception) {
+                runOnUiThread { log("Ошибка обмена: ${e.message}") }
             } finally {
                 conn.close()
                 runOnUiThread {
